@@ -218,7 +218,7 @@ def test_a_device_taken_off_between_the_tap_and_the_write_changes_nothing(s):
     assert not s.events() and s.m.c.site_taps.kinds["change"].find(site["id"]) is not None   # the card is still open
 
 
-def test_the_card_in_discord_and_the_tap_at_the_same_moment_only_one_wins_both_ways_round(s):
+def test_the_card_in_discord_and_the_tap_at_the_same_moment_only_one_wins_both_ways_round(s, monkeypatch):
     kind, now = s.m.c.site_taps.kinds["change"], s.m.c.ledger.now
     # His signed tap first: from the write that keeps its id, the card in Discord and a second tap both lose.
     s.types("add the dentist 3 to 4 today", DENTIST)
@@ -232,7 +232,15 @@ def test_the_card_in_discord_and_the_tap_at_the_same_moment_only_one_wins_both_w
     with s.m.c.ledger.tx() as db:
         assert kind.claim(second, db) == site_taps.Word("sending")      # what comes of the first isn't known yet
     assert kind.idle(second) is None
-    assert kind.act(first, lambda: "") == site_taps.Word("declined")
+    held, done = site_change._held, []
+
+    def answered_right_here(*a):             # the first is answered and lets go of the card in the middle of that look
+        if not done:
+            done.append(kind.act(first, lambda: ""))
+        return held(*a)
+    monkeypatch.setattr(site_change, "_held", answered_right_here)
+    assert kind.idle(second) is None and done == [site_taps.Word("declined")]
+    monkeypatch.setattr(site_change, "_held", held)
     assert kind.came(second) == site_taps.Word("declined") and kind.idle(second) is None
     s.turn(5)
     assert not s.events()
@@ -750,6 +758,7 @@ def test_a_yes_an_earlier_write_took_the_place_of_points_to_discord_and_not_unde
     out = kind._outcome(kind._row(id))
     assert not ends(s, id) and not s.events()                   # nothing is said under that card, and it never ran
     assert (out.word, out.him) == ("error", site_change.ENDED) and "under your message" not in out.him and "Discord" in out.him
+    assert "its place" not in out.him        # it may as well have been as he asked already
 
 
 DISCORD_ONLY = "On your site this card can't be answered: it has {}. Its buttons here in Discord work as ever."

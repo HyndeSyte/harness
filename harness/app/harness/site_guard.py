@@ -321,12 +321,15 @@ class Guard:
         self._next: datetime | None = None
         ledger.removing = set()                              # (device, tap): a Remove that came in and isn't taken yet
 
-    def tapped(self, p: dict | None) -> None:
+    def tapped(self, p: dict | None) -> bool:
         """His tap comes in, on the door's own thread. The App may be busy with a change then, so a Remove holds from here,
-        not from when its turn comes (press)."""
+        not from when its turn comes (press). Whether this put a hold there: the same tap come twice holds once."""
         device = self._removes(p)
-        if device:
-            self.ledger.removing.add((device, handover.Inbox.key(p)))
+        hold = (device, handover.Inbox.key(p or {}))
+        if not device or hold in self.ledger.removing:
+            return False
+        self.ledger.removing.add(hold)
+        return True
 
     def untapped(self, p: dict | None) -> None:
         """That tap was turned down, so it removes nothing. Another one for the same device holds on."""
@@ -440,6 +443,12 @@ class Guard:
             self.ledger.pauses_told = False
             self._let(device)
             return
+        first = (row.get("closing") or {}).get("tap")
+        if first and first != tap and not self._said(first):     # an earlier tap's words come first, under its own name
+            self._finished(device)
+            if not self._said(first):
+                raise RuntimeError("an earlier removal isn't said yet")
+            row = devices._row(device)
         closing, by = row.get("closing"), tap
         if not closing and devices.was_off(device) or closing and self._said(closing.get("tap", "")):
             by = row.get("by")                               # an earlier tap's work: only this one's word is left
@@ -485,6 +494,8 @@ class Guard:
             # A card that couldn't be closed is tried again (_finished). What he hears doesn't wait for it, and comes once.
             self.ledger.set_meta(f"site_device:{device}", json.dumps(
                 {**row, "closing": {**closing, "n": 0, "cards": [], "tap": tap}} if left else row), db)
+            if n and self._said(tap):           # he was told before these could be closed; once, by this same write
+                self._say(f"{name} is removed.{cards}", "", db)
             self._say(f"{name} was already off: it can't change your calendar.{cards}" if not closing["had"] else
                       f"Removed. {name} can't change your calendar or answer invitations any more.{cards} Your other devices "
                       "work as before. It can't ask for your thumbs up again. It can still open your site: to end that too, ask "

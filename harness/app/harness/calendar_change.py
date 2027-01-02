@@ -54,6 +54,7 @@ import queue
 import re
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Callable
@@ -1805,8 +1806,8 @@ class CalendarChange:
             self._say(db, job["chat_id"], job["id"], words)
         return True
 
-    def refuse_in_words(self, job, receipt: dict, why: str) -> None:
-        with self.ledger.tx() as db:
+    def refuse_in_words(self, job, receipt: dict, why: str, db=None) -> None:
+        with nullcontext(db) if db else self.ledger.tx() as db:
             self.ledger.transition(job["id"], "no_action", db=db, receipt=json.dumps(
                 {**receipt, "reason": "calendar_change_impossible"}))
             self._say(db, job["chat_id"], job["id"], f"Nothing changed: {render.escape(why)}.")

@@ -7,7 +7,7 @@ import pytest
 from harness import choices, google_cal, render, site_guard
 from harness.engines import EngineResult
 from harness.ledger import iso
-from harness.mail_dates import (BUSY, HIS, MAX_TO_ENGINE, MOVE_ASKED, WAITS, MailDates, Message, clean, parse_items, picked,
+from harness.mail_dates import (BUSY, HIS, MAX_TO_ENGINE, MOVE_ASKED, MailDates, Message, clean, parse_items, picked,
                                 text_of, title, Found)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from fakes import own, SyncExecutor, used
@@ -1164,7 +1164,7 @@ def test_a_date_from_school_mail_never_lands_on_gmail_and_its_card_names_family(
         "the Family calendar now.")
     g.md.run(paused=False)
     assert handed == [("Due: Field trip form", date(2026, 11, 20), None)] and g.google.live() == {}
-    assert g.md.on_choice(c["kind"], c["target"]) == "That one's already settled."
+    assert g.md.on_choice(c["kind"], c["target"]) == "Left it off Family; nothing was added."  # its stand-in made no request
     g.md.run(paused=False)
     assert len(handed) == 1                              # once
 
@@ -1279,7 +1279,7 @@ def _asked_move(g, monkeypatch):
 
 def _move_now(g, key, day):
     row = g.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
-    return g.md._move(GMAIL, row, day)
+    return g.md._move_asked(GMAIL, row, day)
 
 
 def test_apply_moves_the_note_its_card_named(g, monkeypatch):
@@ -1334,7 +1334,7 @@ def test_an_address_the_app_added_whose_answer_was_lost_is_the_apps_own(g, monke
     assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"      # what is on it now was only read: he is asked again
     g.c.outbox.flush()
     if his:
-        assert "changed since the card" in g.bot.sent[-1][1]
+        assert "changed on your calendar since" in g.bot.sent[-1][1]
         return
     assert "so it needs a new tap" in g.bot.sent[-1][1] and "From your mail, a new date" in g.bot.sent[-1][1]
     _apply_again(g, key)
@@ -1384,7 +1384,147 @@ def test_his_change_right_after_the_apps_own_is_never_taken_for_the_apps(g, monk
     _apply_again(g, key)
     assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
     g.c.outbox.flush()
-    assert "the event changed" in g.bot.sent[-1][1]
+    assert "so I left it as it is now" in g.bot.sent[-1][1]
+
+
+def test_his_apply_before_the_app_read_its_own_lost_answer_asks_again_too(g, monkeypatch):
+    def lost(uid):
+        raise OSError("the App stopped")
+    key, uid = _card_then_an_address(g, monkeypatch, then=lost, free=True)
+    _apply_again(g, key)                                                # the same turn reads the lost answer, after this
+    g.md.run(paused=False)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    g.c.outbox.flush()
+    assert "so it needs a new tap" in g.bot.sent[-1][1] and not any("Nothing moved" in x[1] for x in g.bot.sent)
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
+@pytest.mark.parametrize("turns", [1, 3])
+@pytest.mark.parametrize("his", [False, True])
+def test_while_google_cant_say_whose_change_it_was_he_is_told_nothing_and_it_is_looked_at_again(g, monkeypatch, his, turns):
+    """Three answers: the App's own, his, or none yet. None yet is never "Nothing moved": the next look says which."""
+    def lost(uid):
+        if his:
+            g.google.hand_edit(uid, description="bring the key")
+        raise OSError("the App stopped")
+    key, uid = _card_then_an_address(g, monkeypatch, then=lost, free=True)
+    told = len(g.bot.sent)
+    with monkeypatch.context() as mp:                                   # no look at that one event is answered
+        mp.setattr(g.client, "look", lambda *a: ("unknown", None))
+        _apply_again(g, key)
+        for _ in range(turns - 1):
+            g.md.run(paused=False)
+        g.c.outbox.flush()
+        assert not [x for x in g.bot.sent[told:] if "Nothing moved" in x[1] or "changed" in x[1]], g.bot.sent[told:]
+    for _ in range(3):
+        g.md.run(paused=False)
+    g.c.outbox.flush()
+    said = [x[1] for x in g.bot.sent[told:]]
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    assert any("so I left it as" in x for x in said) == his and any("so it needs a new tap" in x for x in said) != his, said
+    if not his:
+        _apply_again(g, key)
+        assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
+@pytest.mark.parametrize("reads,his,hours", [(True, False, 0), (True, True, 0), (False, False, 0), (False, True, 0),
+                                             (False, False, 2), (False, True, 2)])
+def test_an_apply_once_its_old_day_has_passed_says_only_what_was_read(g, monkeypatch, reads, his, hours):
+    """That day isn't read any more, so the one event is read here. The App's own change: asked again, and it moves. His:
+    it changed. Not read for an hour: that, and never that the event changed. Nothing else waits behind it."""
+    def lost(uid):
+        if his:
+            g.google.hand_edit(uid, description="bring the key")
+        raise OSError("the App stopped")
+    key, uid = _card_then_an_address(g, monkeypatch, then=lost, free=True)
+    while g.ledger.now().astimezone(ZoneInfo(TZ)).date() < date(2026, 11, 14):
+        g.clock.advance(hours=6)
+    told = len(g.bot.sent)
+
+    def said():
+        g.c.outbox.flush()
+        return [x[1] for x in g.bot.sent[told:] if "Nothing moved" in x[1] or "changed" in x[1]]
+    if not reads:
+        with monkeypatch.context() as mp:
+            mp.setattr(g.client, "look", lambda *a: ("unknown", None))
+            _apply_again(g, key)
+            g.clock.advance(minutes=50)
+            g.md.run(paused=False)
+            assert said() == [], "nothing is known yet, so nothing is said"
+            g.clock.advance(hours=hours)
+            g.md.run(paused=False)
+        if hours:
+            assert [NOT_READ in x and "changed" not in x for x in said()] == [True], said()
+            assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+            assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
+            return
+        g.md.run(paused=False)
+    else:
+        _apply_again(g, key)
+    g.md.run(paused=False)
+    assert ["so I left it as" in x for x in said()] == [his] and ("so it needs a new tap" in said()[0]) != his, said()
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    if not his:
+        _apply_again(g, key)
+        assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
+NOT_READ = "one of its dates has passed, and Google gave no clear answer"
+
+
+def test_the_apps_own_lost_change_is_not_called_his_once_the_move_had_no_answer_either(g, monkeypatch):
+    key, uid = _card_then_an_address(g, monkeypatch, then=_stopped, free=True)
+    with monkeypatch.context() as mp:
+        mp.setattr(g.client, "change", lambda *a: google_cal.Outcome("unknown", ""))
+        mp.setattr(g.md, "_real_appointments", lambda *a: None)
+        _apply_again(g, key)
+    told = len(g.bot.sent)
+    with monkeypatch.context() as mp:
+        mp.setattr(g.md, "_real_appointments", lambda *a: None)
+        g.md.run(paused=False)
+    g.c.outbox.flush()
+    said = [x[1] for x in g.bot.sent[told:]]
+    assert any("so it needs a new tap" in x for x in said) and not any("changed on your calendar since the card" in x
+                                                                       for x in said), said
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
+def _stopped(uid):
+    raise OSError("the App stopped")
+
+
+@pytest.mark.parametrize("second", ["answered", "lost"])
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_second_change_by_the_app_after_a_lost_answer_is_still_not_his(g, monkeypatch, second, gone):
+    """The App made it busy, its answer lost, then gave it an address: his Apply asks again by the newest version, and the
+    next one moves it. With his device off as well, the card says both."""
+    def lost(uid):
+        raise OSError("the App stopped")
+    key, uid = _card_then_an_address(g, monkeypatch, then=lost, free=True)
+    g.md.run(paused=False)                                              # reads the lost answer
+    real = g.client.change
+    if second == "lost":
+        monkeypatch.setattr(g.client, "change", lambda *a: real(*a) and google_cal.Outcome("unknown", ""))
+    g.box.messages.append(msg(3, "Service reminder", sender=DEALER))
+    read(g)
+    monkeypatch.setattr(g.client, "change", real)
+    g.md.run(paused=False)
+    assert g.google.events[uid]["location"] == PLACE and _by_event(g, uid)["busy"] == BUSY
+    if gone:
+        with monkeypatch.context() as mp:
+            mp.setattr(site_guard, "why_button", lambda *a: site_guard.BACK)
+            _apply_again(g, key)
+    else:
+        _apply_again(g, key)
+    g.c.outbox.flush()
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    assert "so it needs a new tap" in g.bot.sent[-1][1] and (site_guard.BACK in g.bot.sent[-1][1]) == gone
+    _apply_again(g, key)
+    g.c.outbox.flush()
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+    assert not any("the event changed" in x[1] or "changed on your calendar since the card" in x[1] for x in g.bot.sent)
 
 
 @pytest.mark.parametrize("his", [False, True])
@@ -1435,8 +1575,8 @@ def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g
     assert g.google.events[second]["start"] == {"date": "2026-12-11"}
     assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
     g.c.outbox.flush()
-    assert len(g.bot.sent) == told + 1 and "Nothing moved" in g.bot.sent[-1][1]
-    assert "the event changed" in g.bot.sent[-1][1]
+    assert len(g.bot.sent) == told + 1
+    assert "changed on your calendar since the card, so I left it as it is now" in g.bot.sent[-1][1]
     g.md.run(paused=False)
     assert g.google.events == before
 
@@ -1504,7 +1644,7 @@ def test_an_apply_to_move_from_such_a_device_waits_unwritten_while_there_is_no_c
     before = {uid: dict(e) for uid, e in g.google.events.items()}
     monkeypatch.setattr(site_guard, "why_button", lambda ledger, kind, target: no)
     chat, g.md.chat_id = g.md.chat_id, None
-    assert _move_now(g, key, day) == WAITS
+    assert _move_now(g, key, day) is False
     for _ in range(2):
         g.md.run(paused=False)
     assert g.google.events == before
@@ -1525,11 +1665,11 @@ def test_a_move_whose_answer_was_lost_is_read_before_he_is_asked_again(g, monkey
             real(*a)
         return google_cal.Outcome("unknown", "")
     monkeypatch.setattr(g.client, "change", lost)
-    assert _move_now(g, key, day) is None
+    assert _move_now(g, key, day) is False
     _from_the_site(g, "mail_dates_move")
     look = g.client.look
     monkeypatch.setattr(g.client, "look", lambda *a: ("unknown", None))
-    assert _move_now(g, key, day) is None                              # can't be read: it waits
+    assert _move_now(g, key, day) is False                              # can't be read: it waits
     monkeypatch.setattr(g.client, "look", look)
     assert _move_now(g, key, day) is True
     row = g.ledger.db.execute("SELECT * FROM mail_dates WHERE event_id=?", (uid,)).fetchone()
@@ -1549,7 +1689,7 @@ def test_an_event_he_moved_himself_after_a_lost_answer_is_his(g, monkeypatch, hi
     notes, key, day = _asked_move(g, monkeypatch)
     uid = notes["2026-11-13"]
     monkeypatch.setattr(g.client, "change", lambda *a: google_cal.Outcome("unknown", ""))
-    assert _move_now(g, key, day) is None
+    assert _move_now(g, key, day) is False
     _from_the_site(g, "mail_dates_move")
     g.google.hand_edit(uid, **{"start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}, **his})
     edited, before = dict(g.google.events[uid]), dict(_by_event(g, uid))
@@ -1567,7 +1707,7 @@ def test_a_landed_move_he_changed_after_is_left_and_said_so(g, monkeypatch, befo
     notes, key, day = _asked_move(g, monkeypatch)
     uid, real = notes["2026-11-13"], g.client.change
     monkeypatch.setattr(g.client, "change", lambda *a: real(*a) and google_cal.Outcome("unknown", ""))
-    assert _move_now(g, key, day) is None
+    assert _move_now(g, key, day) is False
     if before_marks:                                          # sent by the version before: nothing says whose it is
         g.ledger.db.execute("UPDATE meta SET value=replace(value, '\"mark\"', '\"none\"') WHERE key LIKE 'mail_move_asked:%'")
     else:
@@ -1592,8 +1732,218 @@ def test_a_first_sending_that_lands_during_the_second_is_ours(g, monkeypatch):
         real(*sent[0])
         return real(*a)
     monkeypatch.setattr(g.client, "change", late)
-    assert [_move_now(g, key, day) for _ in range(3)] == [None, None, True]
+    assert [_move_now(g, key, day) for _ in range(3)] == [False, False, True]
     assert _by_event(g, notes["2026-11-13"])["told"] == "moved" and len(sent) == 2
+
+
+def _told(g, n):
+    g.c.outbox.flush()
+    return [x[1] for x in g.bot.sent[n:]]
+
+
+def _late(g, old_day=date(2026, 11, 13)):
+    while g.ledger.now().astimezone(ZoneInfo(TZ)).date() <= old_day:
+        g.clock.advance(hours=6)
+
+
+@pytest.mark.parametrize("answers", [["changed"], ["unknown", "changed"]])
+def test_a_refused_move_read_with_the_cards_own_version_is_not_called_his_change(g, monkeypatch, answers):
+    """Google turns the move down as changed, and the read after it shows the version on his card: two answers that don't
+    agree. He is told neither "changed" nor, if an earlier sending may have landed, that nothing moved."""
+    notes, key, _ = _asked_move(g, monkeypatch)
+    _late(g)
+    n, sent = len(_told(g, 0)), []
+    monkeypatch.setattr(g.client, "change", lambda *a: sent.append(a) or google_cal.Outcome(
+        answers[min(len(sent), len(answers)) - 1], ""))
+    for _ in range(3):
+        g.md.run(paused=False)
+    assert _told(g, n) == [], "nothing is known yet"
+    g.clock.advance(minutes=61)
+    g.md.run(paused=False)
+    said = _told(g, n)
+    assert len(said) == 1 and "changed" not in said[0], said
+    assert ("couldn't confirm whether" in said[0] and "Nothing moved" not in said[0]) if "unknown" in answers else NOT_READ in said[0]
+    assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
+    assert g.google.events[notes["2026-11-13"]]["start"] == {"date": "2026-11-13"}
+
+
+KEEP_TRYING = "yet: Google gives no clear answer. I keep trying."
+
+
+def _no_answer(g, monkeypatch, which):
+    """Google answers no read, no move, or neither in turn. Returns what puts it right."""
+    look, change, turn = g.client.look, g.client.change, [0, which]
+
+    def read_(*a):
+        turn[0] += 1
+        return ("unknown", None) if turn[1] == "reads" or turn[1] == "both" and turn[0] % 2 else look(*a)
+    monkeypatch.setattr(g.client, "look", read_)
+    monkeypatch.setattr(g.client, "change", lambda *a: google_cal.Outcome("unknown", "") if turn[1] else change(*a))
+
+    def now(what):
+        turn[1] = what
+    return now
+
+
+@pytest.mark.parametrize("which", ["reads", "moves", "both"])
+def test_an_apply_google_never_answers_is_said_once_after_an_hour(g, monkeypatch, which):
+    """Long before either date: an hour after the first trouble, whichever call it was, and never twice."""
+    _asked_move(g, monkeypatch)
+    n, now = len(_told(g, 0)), _no_answer(g, monkeypatch, which)
+    for _ in range(6):                                           # 0 to 50 minutes
+        g.md.run(paused=False)
+        assert _told(g, n) == []
+        g.clock.advance(minutes=10)
+    for _ in range(40):
+        g.md.run(paused=False)
+        g.c.outbox.flush()
+        g.clock.advance(minutes=30)
+    said = _told(g, n)
+    assert len(said) == 1 and said[0].startswith("I couldn't move ") and KEEP_TRYING in said[0], said
+    now(None)                                                    # and it did keep trying
+    g.md.run(paused=False)
+    assert "2026-11-20" in [e["start"].get("date") for e in g.google.live().values()]
+
+
+def test_an_answer_ends_the_trouble_and_a_later_one_is_said_again(g, monkeypatch):
+    """A read that came back asked him again; his next Apply has an hour of its own, and a line of its own."""
+    _asked_move(g, monkeypatch)
+    n, now = len(_told(g, 0)), _no_answer(g, monkeypatch, "reads")
+    for _ in range(2):
+        g.md.run(paused=False)
+        g.clock.advance(minutes=61)
+    assert [KEEP_TRYING in x for x in _told(g, n)] == [True]
+    _from_the_site(g, "mail_dates_move")                         # its device removed since: an answer asks him again
+    now("moves")
+    g.md.run(paused=False)
+    g.c.outbox.flush()
+    data = next(d for r in g.bot.sent[-1][2] for lab, d in r if lab == "Apply")
+    c = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
+    assert g.md.on_choice(*used(g.ledger, c["kind"], c["target"])).startswith("Moving ")
+    now("reads")
+    n = len(_told(g, 0))
+    for minutes in (50, 11):
+        g.md.run(paused=False)
+        assert _told(g, n) == []
+        g.clock.advance(minutes=minutes)
+    for _ in range(3):
+        g.md.run(paused=False)
+        g.clock.advance(minutes=30)
+    assert [KEEP_TRYING in x for x in _told(g, n)] == [True]
+
+
+@pytest.mark.parametrize("at", ["enqueue", "set_meta"])
+def test_that_line_and_the_note_that_it_was_said_are_one_save(g, monkeypatch, at):
+    _asked_move(g, monkeypatch)
+    n = len(_told(g, 0))
+    _no_answer(g, monkeypatch, "reads")
+    g.md.run(paused=False)
+    g.clock.advance(minutes=61)
+    real = getattr(g.ledger, at)
+
+    def stop(*a, **kw):
+        real(*a, **kw)
+        raise KeyboardInterrupt
+    with monkeypatch.context() as mp:
+        mp.setattr(g.ledger, at, stop)
+        with pytest.raises(KeyboardInterrupt):
+            g.md.run(paused=False)
+    assert _told(g, n) == [], "half a save"
+    for _ in range(3):
+        g.md.run(paused=False)
+    assert [KEEP_TRYING in x for x in _told(g, n)] == [True]
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_a_move_to_an_earlier_date_ends_once_that_date_has_passed(g, monkeypatch, sent):
+    """Its old day is still to come, but there is nothing left to move it to."""
+    _, key, _ = _asked_move(g, monkeypatch)
+    early = (g.ledger.now().astimezone(ZoneInfo(TZ)) + timedelta(days=2)).date()
+    assert early < date(2026, 11, 11)
+    g.ledger.db.execute("UPDATE mail_dates SET day=? WHERE key=?", (early.isoformat(), key))
+    now = _no_answer(g, monkeypatch, "moves" if sent else "reads")
+    g.md.run(paused=False)
+    now("reads")
+    _late(g, early)
+    n = len(_told(g, 0))
+    g.md.run(paused=False)
+    said = _told(g, n)
+    assert len(said) == 1 and NOT_READ in said[0] and ("couldn't confirm whether" in said[0]) == sent, said
+    assert ("Nothing moved" in said[0]) != sent
+    assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
+
+
+@pytest.mark.parametrize("how", ["gone", "cancelled"])
+def test_an_apply_for_an_event_taken_off_says_it_is_no_longer_there(g, monkeypatch, how):
+    notes, key, _ = _asked_move(g, monkeypatch)
+    n, uid = len(_told(g, 0)), notes["2026-11-13"]
+    if how == "gone":
+        monkeypatch.setattr(g.client, "look", lambda *a: ("gone", None))
+    else:
+        g.google.hand_edit(uid, status="cancelled")
+    g.md.run(paused=False)
+    said = [x for x in _told(g, n) if "no longer on your calendar, so there's nothing to move" in x]
+    assert len(said) == 1 and "changed" not in said[0], _told(g, n)
+
+
+@pytest.mark.parametrize("why", ["refused", "past", "had already"])
+def test_an_apply_that_moves_nothing_always_says_why(g, monkeypatch, why):
+    notes, key, _ = _asked_move(g, monkeypatch)
+    n = len(_told(g, 0))
+    if why == "refused":
+        monkeypatch.setattr(g.client, "change", lambda *a: google_cal.Outcome("denied", ""))
+    elif why == "past":
+        _late(g, date(2026, 11, 20))
+    else:                                                        # the other monthly note was moved to that day
+        g.ledger.db.execute("UPDATE mail_dates SET day='2026-11-20' WHERE event_id=?", (notes["2026-12-11"],))
+    g.md.run(paused=False)
+    words = {"refused": "Google refused to move", "past": "its new date has passed",
+             "had already": "another email gave me that date already"}[why]
+    assert [words in x for x in _told(g, n)].count(True) == 1, _told(g, n)
+    assert g.google.events[notes["2026-11-13"]]["start"] == {"date": "2026-11-13"}
+
+
+def test_the_other_dates_do_not_wait_behind_an_apply_google_cant_settle(g, monkeypatch):
+    _asked_move(g, monkeypatch)
+    look = g.client.look
+    monkeypatch.setattr(g.client, "look", lambda *a: ("unknown", None))
+    monkeypatch.setattr(g.client, "change", lambda *a: google_cal.Outcome("unknown", ""))
+    g.box.messages.append(msg(3, "Your payment is due"))
+    g.engine.answers["Your payment is due"] = [{"what": "Pay water bill", "date": "2026-12-01", "kind": "deadline"}]
+    read(g)
+    monkeypatch.setattr(g.client, "look", look)
+    assert "2026-12-01" in [e["start"].get("date") for e in g.google.live().values()]
+
+
+def test_one_apply_stopped_at_any_save_or_call_moves_once_and_says_one_thing(g, monkeypatch):
+    """The App stops after each save and each call to Google in turn, and starts again: one move, told once."""
+    notes, key, day = _asked_move(g, monkeypatch)
+    uid, n, left = notes["2026-11-13"], len(_told(g, 0)), [0]
+
+    def stops(obj, name):
+        real = getattr(obj, name)
+
+        def call(*a, **kw):
+            got = real(*a, **kw)
+            left[0] -= 1
+            if left[0] == 0:
+                raise KeyboardInterrupt
+            return got
+        monkeypatch.setattr(obj, name, call)
+    for obj, name in ((g.client, "look"), (g.client, "change"), (g.ledger, "set_meta"), (g.ledger, "event")):
+        stops(obj, name)
+    for at in range(1, 9):
+        left[0] = at
+        try:
+            g.md.run(paused=False)
+        except KeyboardInterrupt:
+            pass
+    left[0] = 0
+    for _ in range(3):
+        g.md.run(paused=False)
+    said = [x for x in _told(g, n) if "moved" in x.lower() or "Nov 20" in x]
+    assert g.google.events[uid]["start"] == {"date": "2026-11-20"} and len(said) == 1, said
+    assert g.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_date_moved'").fetchone()[0] == 1
 
 
 def _by_event(g, uid):
@@ -1660,24 +2010,130 @@ def test_a_stopped_undo_too_long_for_one_message_has_buttons_only_for_the_dates_
         assert len(went) == len(shown) <= 2 and all(any(w[:5].lower() in e.lower() for e in went) for w in shown)
 
 
-@pytest.mark.parametrize("still_on", [True, False])
-def test_a_stopped_undo_that_stays_unread_is_said_once_with_no_button(g, monkeypatch, still_on):
+@pytest.mark.parametrize("still_on, stopped", [(True, False), (False, False), (False, True)])
+def test_a_stopped_undo_that_stays_unread_is_said_once_with_no_button(g, monkeypatch, still_on, stopped):
     n = _stopped_undos(g, "Water bill", "Power bill", one=True)
     look, uids = g.client.look, list(g.google.live())
-    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None) if uid == uids[0] else look(address, uid))
+    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None))
     assert _undone(g, n) == []
     g.clock.advance(hours=1)
     [said] = _undone(g, n)
     assert "Undo stopped:" in said[1] and not said[2] and len(g.google.live()) == 2
+    assert "water" in said[1].lower() and "power" in said[1].lower()
     g.clock.advance(hours=1)
     assert _undone(g, n + 1) == []
     if not still_on:
         for uid in uids:
             he_deletes(g, uid)
     monkeypatch.setattr(g.client, "look", look)
+    if stopped:                                     # as it is being written down that it is said
+        class Stop(BaseException):
+            pass
+
+        def stop(*a, **kw):
+            raise Stop
+        with monkeypatch.context() as m:
+            m.setattr(g.ledger, "enqueue", stop)
+            with pytest.raises(Stop):
+                g.md.run(paused=False)
     [said] = _undone(g, n + 1)
     assert ("Still on" in said[1], "Taken off:" in said[1], bool(said[2])) == (still_on, not still_on, still_on)
     assert "water" in said[1].lower() and "power" in said[1].lower()
+    assert _undone(g, n + 2) == []
+
+
+def test_a_stopped_undo_partly_unread_says_all_three_and_gives_back_what_stands(g, monkeypatch):
+    n = _stopped_undos(g, "Water bill", "Power bill", "Phone bill", "Rent bill", one=True)
+    off, on, *dark = [_by_event(g, uid) for uid in g.google.live()]
+    he_deletes(g, off["event_id"])
+    look, blind = g.client.look, {r["event_id"] for r in dark}
+    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None) if uid in blind else look(address, uid))
+    assert _undone(g, n) == []
+    g.clock.advance(hours=1)
+    [said] = _undone(g, n)
+    stands, _, rest = said[1].partition("Taken off:")
+    went, _, cant = rest.partition("I can't read these")
+    assert stands.startswith("<b>Undo stopped:</b>") and "Still on your Gmail calendar:" in stands and on["what"] in stands
+    assert off["what"] in went and all(r["what"] in cant for r in dark) and said[1].count("due") == 4
+    assert said[2][0][0][0] == "Undo" and [_by_event(g, r["event_id"])["state"] for r in (on, *dark)] == ["live", "undo", "undo"]
+    g.md.on_choice("mail_dates_undo", _by_event(g, on["event_id"])["told_batch"])      # its own Undo works, and only for it
+    assert _undone(g, n + 1) == [] and len(g.google.live()) == 2
+    blind.discard(dark[0]["event_id"])              # the others don't wait for each other any more
+    [said] = _undone(g, n + 1)
+    assert said[1].startswith("<b>Undo stopped:</b>") and dark[0]["what"] in said[1] and said[1].count("due") == 1 and said[2]
+    blind.clear()
+    he_deletes(g, dark[1]["event_id"])
+    [said] = _undone(g, n + 2)
+    assert said[1].startswith("Taken off:") and dark[1]["what"] in said[1] and said[1].count("due") == 1 and not said[2]
+    assert _undone(g, n + 3) == []
+
+
+@pytest.mark.parametrize("kind", ["appointment", "event"])
+@pytest.mark.parametrize("tap", ["Apply", "Leave it"])
+def test_a_date_he_is_being_asked_about_isnt_written_beside_its_card(g, kind, tap):
+    """The entry of Nov 13 may move to Nov 20, and his card is open: an ordinary email with Nov 20, whatever it calls the
+    thing, adds no second entry. Another thing that day is written."""
+    rig_mail(g, [])
+
+    def mail(day, what="Service appointment: 2024 Example Van", kind="appointment", **more):
+        uid = len(g.box.messages) + 1
+        g.box.messages.append(msg(uid, f"Your appointment, mail {uid}"))
+        g.engine.answers[f"Your appointment, mail {uid}"] = [{"what": what, "date": day, "kind": kind, **more}]
+        read(g)
+        g.c.outbox.flush()
+
+    def days():
+        return sorted(e["start"]["date"] for e in g.google.live().values())
+    mail("2026-11-13")
+    g.md._read_at = None
+    g.md.run(paused=False)
+    mail("2026-11-20", rescheduled=True)
+    c = _choice(g, tap)
+    mail("2026-11-20", kind=kind)
+    mail("2026-11-20", what="Water bill", kind="deadline")
+    assert days() == ["2026-11-13", "2026-11-20"] and sum("a new date:" in t for _, t, *_ in g.bot.sent) == 1
+    g.md.on_choice(*used(g.ledger, c["kind"], c["target"]))
+    g.md.run(paused=False)
+    assert days() == ["2026-11-20" if tap == "Apply" else "2026-11-13", "2026-11-20"]
+
+
+def test_dates_of_one_undo_read_on_separate_turns_are_each_said_once_and_the_end_counts_them_all(g, monkeypatch):
+    """One came off, then another, the last still stands. Nothing is said twice, and only the last, once all of it is
+    read, says how the whole Undo went: partly."""
+    n = _stopped_undos(g, "Water bill", "Power bill", "Phone bill", "Rent bill", one=True)
+    rows = [_by_event(g, uid) for uid in g.google.live()]
+    look, blind = g.client.look, {r["event_id"] for r in rows}
+    monkeypatch.setattr(g.client, "look", lambda address, uid: ("unknown", None) if uid in blind else look(address, uid))
+    for r in rows[:3]:
+        he_deletes(g, r["event_id"])
+    _undone(g, n)
+    g.clock.advance(hours=1)
+    [said] = _undone(g, n)
+    assert said[1].startswith("<b>Undo stopped:</b>") and "Taken off" not in said[1]
+    for i, r in enumerate(rows[:3]):
+        blind.discard(r["event_id"])
+        [said] = _undone(g, n + 1 + i)
+        assert said[1].startswith("Taken off:") and [x["what"] in said[1] for x in rows] == [x is r for x in rows]
+    blind.clear()
+    [said] = _undone(g, n + 4)
+    assert said[1].startswith("<b>Partly undone:</b>") and [x["what"] in said[1] for x in rows] == [False] * 3 + [True]
+    assert _undone(g, n + 5) == []
+
+
+def test_two_undos_in_a_row_from_before_the_update_say_only_what_the_second_took_off(g):
+    n = _stopped_undos(g, "Water bill", "Power bill", one=True)
+    off, on = [_by_event(g, uid) for uid in g.google.live()]
+    he_deletes(g, off["event_id"])
+    [first] = _undone(g, n)
+    g.ledger.pressing = "ab" * 8
+    g.md.on_choice("mail_dates_undo", _by_event(g, on["event_id"])["told_batch"])
+    g.ledger.pressing = None
+    with g.ledger.tx() as db:                       # as it was left by the version before
+        db.execute("DELETE FROM meta WHERE key LIKE 'mail_undo_of:%'")
+        db.execute("INSERT INTO meta SELECT 'site_undo:' || ?, value FROM meta WHERE key='site_undo:' || ?", (off["key"], on["key"]))
+        db.execute("UPDATE choices SET consumed_at='2026-11-01T00:00:00+00:00' WHERE kind='mail_dates_undo'")
+    [said] = _undone(g, n + 1)
+    assert said[1].startswith("<b>Not undone:</b>") and on["what"] in said[1] and off["what"] not in said[1]
 
 
 @pytest.mark.parametrize("older", [False, True])

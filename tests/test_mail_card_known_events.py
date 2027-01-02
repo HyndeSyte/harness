@@ -15,9 +15,11 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
+import itertools
 import json
+from contextlib import contextmanager
 
-from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates, site_guard
+from harness import caldav, effects, family_gmail, family_rules, google_cal, ical, mail_dates, runner, site_guard
 from harness.handover import Handover
 from harness.ledger import iso
 from harness.mail_dates import (CANT_COMPARE, CLARIFY, LEFT_OFF, NOT_CURRENT, UNCHECKED, MailDates, says_apply,
@@ -505,7 +507,7 @@ def test_his_words_after_his_site_tap_was_handed_on_leave_its_record_and_make_on
     assert tuple(m.ledger.db.execute(record, (key,)).fetchone()) == tapped
     for _ in range(3):
         m.c.tick()
-    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) in ("family", "known")
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family" and requests(m) == [1]
 
 
 def test_mine_after_a_tap_in_discord_is_told_the_card_is_settled_as_ever(m):
@@ -519,8 +521,9 @@ def test_mine_after_a_tap_in_discord_is_told_the_card_is_settled_as_ever(m):
 
 
 @pytest.mark.parametrize("fails", ["before", "after"])
-def test_mine_once_his_site_tap_was_handed_on_says_it_goes_on_family(m, fails, monkeypatch):
-    """The save right after the hand-over fails (or the hand-over itself does): it goes on Family, so that's what he reads."""
+def test_mine_once_his_site_tap_was_handed_on_says_it_is_on_family(m, fails, monkeypatch):
+    """The App stops right after the hand-over: it is on Family by the time he says it. The hand-over itself does:
+    nothing went on, so his word leaves it off."""
     key = found(m, what="Bake sale")
     card_out(m)
     with m.ledger.tx() as db:
@@ -540,11 +543,166 @@ def test_mine_once_his_site_tap_was_handed_on_says_it_goes_on_family(m, fails, m
     with pytest.raises(OSError):
         m.md._send_to_family()
     m.md.to_family = real
-    assert state(m, key) == "to_family"
-    assert he_replies(m, mail_cards(m)[-1], "it's mine")["said"] == "It's going on Family now."
+    assert state(m, key) == ("family" if fails == "after" else "to_family")           # its request and its move are one save
+    said = he_replies(m, mail_cards(m)[-1], "it's mine")["said"]
     for _ in range(3):
         m.c.tick()
-    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) in ("family", "known")
+    if fails == "before":
+        assert said == LEFT_OFF and not family_titles(m).count("Appt: Bake sale") and state(m, key) == "skipped"
+        return
+    assert said == "It's already on its way to Family."
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) == "family" and requests(m) == [1]
+
+
+def requests(m):
+    """How many cards each request for Family made from a mail card had (proposals), oldest first."""
+    return [n for (n,) in m.ledger.db.execute("SELECT (SELECT COUNT(*) FROM proposals WHERE job_id=jobs.id) FROM jobs"
+                                              " WHERE kind='mail_family' ORDER BY rowid")]
+
+
+TOO_LONG = "longer than Discord shows in one message"
+
+
+@pytest.mark.parametrize("how", ["refused", "on its way", "on Family", "failed"])
+def test_a_second_tap_hears_what_became_of_the_request_itself(m, monkeypatch, how):
+    key = found(m, what="Bake sale")
+    m.md.run(paused=False)
+    m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+    if how == "refused":
+        monkeypatch.setattr(m.c.runner, "_offer_card", too_long)
+    m.md._send_to_family()
+    if how == "on Family":
+        for _ in range(3):
+            m.c.tick()
+    elif how == "failed":
+        m.ledger.db.execute("UPDATE jobs SET state='failed' WHERE kind='mail_family'")
+    assert m.md.on_choice("mail_dates_family", key) == {
+        "refused": "Left it off Family; nothing was added.", "on its way": "It's already on its way to Family.",
+        "on Family": "It was already added to Family.", "failed": "That one's already settled."}[how]
+    assert family_titles(m).count("Appt: Bake sale") == (how == "on Family") and len(requests(m)) == 1
+
+
+def test_a_date_that_can_never_go_on_family_waits_for_a_chat_to_say_so(m, monkeypatch):
+    key = found(m, what="Bake sale")
+    m.md.run(paused=False)
+    m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+    m.md.to_family = lambda *a: True                                # never a request (effects.ParamError)
+    chat, m.md.chat_id = m.md.chat_id, None
+    m.md._send_to_family()
+    assert state(m, key) == "to_family"
+    m.md.chat_id = chat
+    m.md._send_to_family()
+    m.c.outbox.flush()
+    assert state(m, key) == "skipped" and "can't go on the Family calendar" in m.seen()[-1]
+
+
+def too_long(*a, **k):
+    raise runner._CardTooLong
+
+
+@pytest.mark.parametrize("site,long", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("restart", [False, True])
+def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypatch, restart, site, long):
+    """A walk over every save from his Apply until the date is on its way, each cut off right before it and right after.
+    The request, its offer and the date's own move are one save: all of it or nothing, and never a second request. With
+    its card too `long` for a message, the request, its end and the words for it are that one save."""
+    real, walked, rounds, cards = m.ledger.tx, 0, 0, [int(not long)]
+    if long:
+        monkeypatch.setattr(m.c.runner, "_offer_card", too_long)
+    if site:
+        for name in ("why_button", "before", "gone"):
+            monkeypatch.setattr(site_guard, name, lambda *a: "")
+    for stop_at, kept in ((n, after) for n in itertools.count() for after in (False, True)):
+        with real() as db:
+            for table in ("mail_dates", "choices"):
+                db.execute(f"DELETE FROM {table}")
+        key, before = found(m, what=f"Bake {'cake pie bun roll tart scone loaf'.split()[stop_at]} sale "
+                                    f"{'outside' if kept else 'inside'}"), len(requests(m))
+        m.md.run(paused=False)
+        m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+        if site:
+            with real() as db:
+                db.execute("UPDATE choices SET consumed_update_id=? WHERE kind='mail_dates_family'", (2 ** 52 + 5,))
+        n = itertools.count()
+
+        @contextmanager
+        def stops():
+            here = next(n) == stop_at
+            with real() as db:
+                yield db
+                if here and not kept:
+                    raise OSError("disk full")
+            if here:
+                raise OSError("disk full")
+        cut = False
+        with monkeypatch.context() as mp:
+            mp.setattr(m.ledger, "tx", stops)
+            try:
+                m.md._send_to_family()
+            except OSError:
+                cut = True
+        made = requests(m)[before:]
+        on = "skipped" if long else "family"                        # refused: settled in that save
+        assert made == (cards if state(m, key) == on else []), (stop_at, kept, made)
+        ended = m.ledger.db.execute("SELECT COUNT(*) FROM jobs WHERE kind='mail_family' AND state='no_action'").fetchone()[0]
+        told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]
+        assert ended == len(told) == (len(requests(m)) if long else 0), (stop_at, kept, told)
+        if restart:
+            m.c.runner.reconcile_after_restart()
+        m.md._send_to_family()
+        assert requests(m)[before:] == cards and state(m, key) == on, (stop_at, kept)
+        told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox")]
+        assert not [t for t in told if "Nothing was done" in t or "couldn't finish" in t], told
+        walked, rounds = walked + cut, rounds + 1
+        if not cut and next(n) <= stop_at:                                     # there is no such save: all are walked
+            break
+    assert walked >= 2                                                          # before and after the one save, at least
+    for _ in range(3):
+        m.c.tick()
+    assert len([x for x in family_titles(m) if x.startswith("Appt: Bake")]) == (0 if long else rounds)
+    assert len([t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]) == (rounds if long else 0)
+
+
+def test_a_date_he_took_back_while_its_card_was_too_long_gets_no_request_and_no_words(m, monkeypatch):
+    """His "it's mine" came in after the card was found too long and before that was saved: his word stands."""
+    key = found(m, what="Bake sale")
+    m.md.run(paused=False)
+    m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+
+    real, long = m.ledger.tx, []
+
+    def tx():
+        if long == [True]:
+            long.append("said")
+            with real() as db:
+                db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (key,))
+        return real()
+
+    def card(*a, **k):
+        long.append(True)
+        too_long()
+    monkeypatch.setattr(m.ledger, "tx", tx)
+    monkeypatch.setattr(m.c.runner, "_offer_card", card)
+    m.md._send_to_family()
+    assert long == [True, "said"] and requests(m) == [] and state(m, key) == "skipped"
+    assert not [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]
+
+
+def test_an_event_he_added_while_a_cut_off_apply_waited_is_seen_and_nothing_is_added(m, tmp_path):
+    """Cut off before anything was offered, the date is looked up again: he may have put it on Family himself."""
+    key = found(m)
+    card_out(m)
+    m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+    real, m.c.runner._offer_card = m.c.runner._offer_card, lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+    with pytest.raises(OSError):
+        m.md._send_to_family()
+    m.c.runner._offer_card = real
+    his_name(tmp_path)
+    his_family_copy(m, title="Dane - Patel telehealth")
+    family = family_titles(m)
+    for _ in range(3):
+        m.c.tick()
+    assert family_titles(m) == family and state(m, key) == "known" and requests(m) == []
 
 
 # -- 4. checked again when it's applied ----------------------------------------------------------------
@@ -747,7 +905,7 @@ def test_a_second_tap_after_leave_it_reports_it_left(m):
     key = found(m, what="Bake sale")
     card_out(m)
     assert m.md.on_choice("mail_dates_skip", key).startswith("Left it:")
-    assert m.md.on_choice("mail_dates_family", key) == "That one's already settled."
+    assert m.md.on_choice("mail_dates_family", key) == "Left it off Family; nothing was added."
     cid = mail_cards(m)[0]
     assert m.md.on_words(cid, "add it") == ("not a change", NOT_CURRENT)
     m.c.tick()
@@ -827,3 +985,35 @@ def test_a_family_event_added_another_way_still_gets_its_busy_block():
                           "Family", False, "added-another-way", "", (), "", "")
     wants = family_gmail.plan([caldav.Item(occ, "h", "e")], (), (family_rules.Rule("Patel", "me"),))
     assert [w.title for w in wants.values()] == ["Busy (family)"]
+
+
+def test_a_date_that_can_never_be_a_family_change_says_nothing_was_added(m, monkeypatch):
+    """His Apply was answered "Putting ... now": when the change itself is turned down as no change at all, he hears it."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+
+    def no(self, params):
+        raise effects.ParamError("a change has the wrong shape")
+    monkeypatch.setattr(type(effects.REGISTRY[effects.CALENDAR_CHANGE]), "validate", no)
+    before = len(m.seen())
+    m.tap("Apply")
+    for _ in range(3):
+        m.c.tick()
+        m.c.outbox.flush()
+    assert sum("can't go on the Family calendar as the email has it, so nothing was added." in x for x in m.seen()[before:]) == 1, (m.seen()[before:], state(m, key))
+    assert state(m, key) == "skipped" and not family_titles(m).count("Appt: Bake sale")
+
+
+def test_a_card_too_long_with_no_request_yet_is_refused_in_words_never_split(m, monkeypatch):
+    """Splitting needs the request's id: with two different changes and no request made yet, it's refused in words."""
+    monkeypatch.setattr(runner.Runner, "_offer_card", too_long)
+    changes = [{"calendar": "family", "op": "add", "title": t, "dates": "", "start": "2026-11-13", "end": "2026-11-13",
+                "days": "", "until": "", "location": "", "kind": "", "every": ""} for t in ("Bake sale", "Book fair")]
+    d = effects.REGISTRY[effects.CALENDAR_CHANGE]
+
+    def made(db, to="family"):
+        return m.ledger.job(m.ledger.made_job(OWNER, "From his mail", kind="mail_family", db=db))
+    m.c.runner._offer(None, d, d.validate({"changes": changes}), {"source": "mail", "tapped": True}, [], None,
+                      may_split=set(), made=made)
+    m.c.outbox.flush()
+    assert TOO_LONG in m.seen()[-1]

@@ -287,7 +287,42 @@ def test_a_card_that_cant_be_closed_yet_holds_back_neither_the_others_nor_what_h
     g.m.c.outbox.flush()
     assert not L.db.execute("SELECT 1 FROM proposals WHERE state='proposed'").fetchone()
     assert [x for x in g.m.seen() if "Removed." in x or "already off" in x] == said
+    late = f"{site_guard._name(g.dev.id, 'Chrome on Windows')} is removed. The change still waiting for your tap is closed too."
+    assert g.seen_last() == late
+    g.turn(70)
+    g.m.c.outbox.flush()
+    assert g.m.seen().count(late) == 1
     assert "closing" not in L.get_meta(f"site_device:{g.dev.id}")
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["finished at once", "fails once first"])
+def test_a_second_remove_finishes_the_firsts_words_and_is_answered_itself(g, monkeypatch, fails):
+    g.types("add the dentist 3 to 4 today", DENTIST)
+    guard, L = g.m.c.site_guard, g.m.c.ledger
+
+    def stops(how):
+        def stop(*a, **kw):
+            raise how
+        return stop
+    with monkeypatch.context() as m:
+        m.setattr(guard, "_finish", stops(Stop))
+        with pytest.raises(Stop):
+            guard._remove(g.dev.id, "1300000000000000901|x")
+    before, second = len(g.m.seen()), {"custom_id": site_guard.OFF + g.dev.id, "id": "1300000000000000902"}
+    guard.tapped(second)
+    if fails:
+        with monkeypatch.context() as m:
+            m.setattr(guard, "_finish", stops(RuntimeError("no")))
+            with pytest.raises(RuntimeError):
+                guard._remove(g.dev.id, "1300000000000000902|x")
+        assert L.removing and not guard._said("1300000000000000902|x")
+    guard._remove(g.dev.id, "1300000000000000902|x")
+    g.m.c.outbox.flush()
+    removed, answered = g.m.seen()[before:]
+    assert removed.startswith("Removed. ") and "The change still waiting for your tap is closed too." in removed
+    assert answered.endswith(" was already off: it can't change your calendar.")
+    assert all(guard._said(f"130000000000000090{n}|x") for n in (1, 2)) and not L.removing
+    assert site_guard._devices(L)._row(g.dev.id)["by"] == "1300000000000000901|x"
 
 
 @pytest.mark.parametrize("which", ["Remove this device", "Go on"])
