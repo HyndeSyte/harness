@@ -824,7 +824,7 @@ export class SiteAnswers {
     await this.d.link.siteNote(a.card, `Your answer from your site, "${a.label}", wasn't used: ${why}. The card is still up.`);
   }
   private prune(st: SiteState, now: number): void {
-    // What waits keeps its own (entryKey names them): it may be part done, a batch.
+    // What waits keeps its own (entryKey): it may be part done.
     const kept = new Set(Object.keys(st.stuck ?? {}).flatMap((k) => [k, ...k.split(" ")]));
     for (const [n, t] of Object.entries(st.nonces)) if (now - t > NONCE_KEEP_MS && !kept.has(n)) delete st.nonces[n];
   }
@@ -1152,8 +1152,8 @@ export class SiteAnswers {
     return true;
   }
 
-  // What couldn't be finished while home is well waits apart (site-state.json stuck). Only a later answer on the same card
-  // waits for it. Where it can't be saved nothing moves (settle). A message is tried again after TALK_RETRY_MS, doubling;
+  // What couldn't be finished while home is well waits apart (site-state.json stuck).
+  // Where it can't be saved nothing moves (settle). A message is tried again after TALK_RETRY_MS, doubling;
   // posted TALK_TRIES_MAX times, and surely not in his DM, it ends. An answer and a set-up are tried
   // every TALK_RETRY_MS until they go in or what they are for is over. ALARM_AFTER_MS raises the alarm.
   private park(seq: number, b: Envelope): void {
