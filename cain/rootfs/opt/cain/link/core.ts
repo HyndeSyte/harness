@@ -261,11 +261,12 @@ export interface SiteVerdict { state: "applied" | "refused" | "expired"; why: st
 export const SITE_HOLD_MS = 30_000;
 export const SITE_SHIP_LINE = "You tapped Ship on your site: it lands in 30 seconds unless you tap Stop.";
 const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its line to him, each tried this often before it is refused
-// The answers from his site that the record has as pressed, and how each went where it has that. One on the link's own card
-// went in; a Ship once he was told (siteShipShown).
+// The answers from his site that the record has as pressed. `said` is how one went: saved by whatever decided it, in that same
+// save, and never worked out from anything else here. Without it, it isn't known yet: a Ship of his still being shown, which
+// siteShipShown, a Stop or the sweep (retryLandings) ends, or a specialist's card, which its word ends or SITE_PENDING_MS.
 export type Pressed = { nonce: string; at: number; said?: Pick<SiteVerdict, "state" | "why"> };
 export const sitePressed = (s: State): Pressed[] => [...Object.values(s.sitePresses ?? {}),
-  ...Object.values(s.messages).flatMap((m) => !m.sitePress ? [] : [m.shipping?.site && !m.shipping.told ? m.sitePress : { ...m.sitePress, said: { state: "applied" as const, why: null } }])];
+  ...Object.values(s.messages).flatMap((m) => m.sitePress ?? [])];
 export const siteLine = (label: string) => `Answered on your site: ${label}`;
 export const ENROLL_PREFIX = "k:site:";
 export const ENROLL_LIFE_MS = 30 * 60_000;
@@ -535,7 +536,7 @@ export interface Shown {
     site?: boolean; hold?: number;    // 0.28.0: tapped on his site, and it doesn't land before `hold` (a Stop meanwhile voids it)
     told?: boolean };                 // review round 2: a site Ship's own line to him went out (a new DM line, so it notifies);
                                       // a site Ship lands only once its card's edit (edited) and that line both went
-  sitePress?: { nonce: string; at: number };   // the answer from his site it took, in one save with that it is answered (sitePressed)
+  sitePress?: Pressed;               // the answer from his site it took last, in one save with that it is answered (sitePressed)
   toggle?: string;                   // the link's own Stop notice: the button it carries (STOP or RESUME)
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
@@ -4427,18 +4428,22 @@ export class Link {
     let shown = already ? `Already answered: ${label}` : site ? siteLine(label) : `You answered: ${label}`, extra = "", landing = false;
     if (already) extra = " His first answer stands: it was kept before the link restarted, and a later tap of the other choice changed nothing.";
     const words = String(it.message.content ?? "");
+    let said: Pressed["said"] = { state: "applied", why: null };
     if (m.kind === "ship" && m.ship && label === "Ship") {
       if (this.stopped().stopped) {
+        said = { state: "refused", why: "everything is stopped" };
         shown = "You tapped Ship, but everything is stopped, so nothing shipped.";
         extra = " Everything is stopped, so nothing lands in main and there's no Ship token: after he taps Turn back on, ask again with a new Ship card.";
       } else if (!this.d.land) {
+        said = { state: "refused", why: "shipping is down" };
         shown = "You tapped Ship, but shipping is down right now, so nothing shipped.";
         extra = " The link has no deploy key, so nothing can land in main: tell him in one line that shipping is down, and log it as a Build item.";
       } else if (site) {
         // 0.28.0: Ship from his site. Its line goes on the card first; it lands only after a 30-second hold that a Stop
         // voids, and its time is the answer's own (signed on his device, never later than it reached the Pi), so a
         // Stop since then voids it too. Review round 2: the hold starts only once the card's edit and his own line
-        // went (siteShipShown); until then it can't land (landShip).
+        // went (siteShipShown); until then it can't land (landShip), and how his answer went isn't known.
+        said = undefined;
         shown = SITE_SHIP_LINE;
         m.shipping = { state: "landing", at: it.site.at, text: words, line: SITE_SHIP_LINE, edited: false, site: true, told: false };
         landing = true;
@@ -4450,7 +4455,7 @@ export class Link {
     }
     const content = withLine(words, shown);
     m.digest = digest(content, []);
-    if (site) m.sitePress = { nonce: it.site.nonce, at: this.d.now() };
+    if (site) m.sitePress = { nonce: it.site.nonce, at: this.d.now(), ...(said ? { said } : {}) };
     if (!landing) m.owed = this.tapLine(m, label, msgId, site) + extra + heldNote;
     this.d.save(s);
     // Cain hears it the moment it's saved as answered: if the link stopped now, a tap
@@ -4490,12 +4495,20 @@ export class Link {
       for (let i = 0; i < SITE_SHOW_TRIES; i++) { if (i) await pause(); if (await fn()) return true; }
       return false;
     };
-    const putBack = () => { const s = this.d.load(); s.messages[msgId] = before; this.d.save(s); };
+    // The card as it was, with that this answer was refused and why, in one save. One a Stop ended meanwhile stays ended.
+    const putBack = (why: string): boolean => {
+      const s = this.d.load(), m = s.messages[msgId], open = m?.shipping?.state === "landing";
+      if (open) s.messages[msgId] = { ...before, sitePress: { ...m.sitePress!, said: { state: "refused", why } } };
+      else if (m?.shipping) m.shipping.edited = false;   // its line goes on the card again
+      this.d.save(s);
+      return open;
+    };
     const edited = await tries(() => this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } }));
     if (!edited) {
-      putBack();
+      const why = "home couldn't show your Ship tap on the card in Discord, so it didn't land";
+      if (!putBack(why)) return "to Cain";
       this.log("a Ship from his site couldn't be shown on its card, so it won't land; the card is as it was");
-      await this.ephemeral(it, "home couldn't show your Ship tap on the card in Discord, so it didn't land");
+      await this.ephemeral(it, why);
       return "refused: the Ship card couldn't be edited";
     }
     let s = this.d.load();
@@ -4506,6 +4519,8 @@ export class Link {
       catch (e) { this.log(`couldn't post the line about a Ship from his site: ${reason(e)}`); return false; }
     });
     if (!told) {
+      if (this.d.load().messages[msgId]?.shipping?.state !== "landing") return "to Cain";
+      const why = "home couldn't tell you in Discord about your Ship tap, so it didn't land";
       const { dm } = await this.identity();
       let back = false;
       try {
@@ -4514,12 +4529,12 @@ export class Link {
         back = true;
       } catch (e) { this.log(`couldn't put a Ship card back after its line didn't go: ${reason(e)}`); }
       if (back) {
-        putBack();
+        if (!putBack(why)) return "to Cain";
         this.log("a Ship from his site couldn't be told to him in Discord, so it won't land; the card is back as it was");
       } else {
         await this.settleLanding(msgId, { ok: false, why: "home couldn't tell you in Discord first", again: false });
       }
-      await this.ephemeral(it, "home couldn't tell you in Discord about your Ship tap, so it didn't land");
+      await this.ephemeral(it, why);
       return "refused: the line about the Ship tap couldn't go";
     }
     s = this.d.load();
@@ -4527,6 +4542,7 @@ export class Link {
     if (m?.shipping?.state !== "landing") return "to Cain";   // a Stop came meanwhile and settled it
     const hold = this.d.now() + (this.d.siteHoldMs ?? SITE_HOLD_MS);
     m.shipping = { ...m.shipping, told: true, hold, next: hold };
+    if (m.sitePress) m.sitePress.said = { state: "applied", why: null };
     this.d.save(s);
     this.landAfter.set(it, msgId);
     return "to Cain";
@@ -4562,7 +4578,7 @@ export class Link {
       if (!m?.ship || m.shipping?.state !== "landing") return;
       // Review round 2: a Ship from his site lands only once its card showed it and his own line went (siteShipShown);
       // one cut off before both (a restart) is not landed, said on the card.
-      if (m.shipping.site && (!m.shipping.edited || !m.shipping.told || !m.shipping.hold)) {
+      if (m.shipping.site && !m.shipping.told) {
         await this.settleLanding(msgId, { ok: false, why: "home couldn't show your Ship tap in Discord first", again: false });
         return;
       }
@@ -4644,6 +4660,8 @@ export class Link {
       line = `${tap} The link didn't land it: ${r.why}${waited}. Nothing changed in main, and there's no Ship token. Tell him in one line, as a reply to the card, what happens next.`;
       m.shipping = { state: "not landed", at: now, text: words, why: r.why, line: shown, edited: false };
     }
+    // Ended before his answer had a word: this is its word. One he was told of went in, whatever came of it after.
+    if (m.sitePress && !m.sitePress.said) m.sitePress.said = r.ok ? { state: "applied", why: null } : { state: "refused", why: r.why };
     m.digest = digest(withLine(words, shown), []);
     m.owed = line;
     this.d.save(s);
@@ -4817,7 +4835,7 @@ export class Link {
       const r = await this.tapLocked(it, cid, a.card);
       return this.siteVerdict(r, it.site.said, a.card);
     });
-    // After a throw the record alone says: no press in it, it wasn't pressed. Without an end, or not to be read: pending.
+    // After a throw the record alone says: no press in it, it wasn't pressed. Without a word, or not to be read: pending.
     let out: SiteVerdict;
     try { out = await go(); }
     catch (e) {
@@ -4838,7 +4856,7 @@ export class Link {
   private siteVerdict(r: string, said: string[], msgId: string): SiteVerdict {
     const rec = this.d.load().messages[msgId];
     const open = !!rec && !!rec.buttons && !rec.outcome && !rec.gone;
-    if (r === "to Cain") return { state: "applied", why: null };
+    if (r === "to Cain") return rec?.sitePress?.said ?? { state: "refused", why: null, pending: true };
     if (r === "to specialist") return { state: "applied", why: null };
     if (r === "site pending") return { state: "refused", why: null, pending: true, open };
     const plain: Record<string, string> = { answered: "it was already answered", expired: "that card expired", forgetting: "that card is too old",
