@@ -338,8 +338,13 @@ final)
   # holds, since his user sees the token in no command line and no environment. And it isn't
   # blind: the token's variable in a process of his own is found (C1 review service, themes 4, 8).
   holder() { setpriv --reuid="$1" --regid="$1" --init-groups --no-new-privs env -i PATH=/usr/bin:/bin DISCORD_BOT_TOKEN="$BOT" bash -c 'exec sleep 30' & }
+  # held <pid>: waits, 10 seconds at most, until it's the sleep itself, which holds the token from then on.
+  held() {
+    for _ in $(seq 1 200); do [ "$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)" = "sleep 30 " ] && return 0; sleep 0.05; done
+    fail "the process that holds the token didn't start"
+  }
   checked() { "$OPT/as-cain" env C1_CHECK_NO_LINK=1 bun "$OPT/c1/check.ts" | tail -n 1; }
-  holder discord; h=$!; sleep 1
+  holder discord; h=$!; held "$h"
   out="$(checked)"; kill "$h" 2>/dev/null; wait "$h" 2>/dev/null
   [ "$(printf '%s' "$out" | jq -r .ok)" = true ] || fail "the check of his own user failed: $out"
   # Its inventory: 35 checks need nothing running, and the 10 of the Supervisor, the sockets and
@@ -386,7 +391,7 @@ final)
   [ "$(cat "$u/notice")" = "tell stalled nothing has gone in for 30 minutes" ] \
     || fail "watch.sh: a line waiting 30 minutes at his idle prompt didn't tell Dane once: $(cat "$u/notice" 2>&1)"
   rm -rf "$u"
-  holder cain; h=$!; sleep 1
+  holder cain; h=$!; held "$h"
   out="$(checked)"; kill "$h" 2>/dev/null; wait "$h" 2>/dev/null
   printf '%s' "$out" | jq -e '.ok == false and (.failed | any(test("carries the bot token")))' >/dev/null \
     || fail "the check didn't see the token in a process of his own: $out"
