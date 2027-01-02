@@ -222,6 +222,7 @@ UNDO_OF = "mail_undo_of:"             # + a row's key: the message whose Undo as
 MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
 MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}, and
 #                                       "tried" and its "mark" before the move is sent
+STALE = "It changed on your calendar since the last card, so it needs a new tap."
 REAL_MARK = "real"                    # on a note the App made busy or gave an address: the version it was before
 MOVE_MARK = "move"                    # that mark, on the event itself
 UNDO_WAIT = "mail_undo_wait:"         # + that message: unread since, or "told"
@@ -1881,10 +1882,11 @@ class MailDates:
                 if ours and e.get("summary") == want["summary"] and google_cal.same_span(e, want):
                     said = (f"{named} is at its new time. Something else on it changed since, so I left it as it "
                             "is now.")
-        if old is not None and site_guard.why_button(self.ledger, "mail_dates_move", row["key"]):
+        gone = old is not None and site_guard.why_button(self.ledger, "mail_dates_move", row["key"])
+        if gone or old is not None and asked.get("stale"):
             if self.chat_id is None:
                 return WAITS
-            self._ask_move(row, old, day, asked["etag"], "\n" + site_guard.BACK)
+            self._ask_move(row, old, day, asked.get("stale") or asked["etag"], "\n" + (site_guard.BACK if gone else STALE))
             return True
         if old is not None:
             mark = asked.get("mark") or secrets.token_hex(8)
@@ -1997,7 +1999,7 @@ class MailDates:
             was = (((e or {}).get("extendedProperties") or {}).get("private") or {}).get(REAL_MARK)
             if was and e.get("status") != "cancelled" and google_cal.note_as_written(
                     e, title(f), day, start, place=place or row["shown"], busy=True):
-                self._made_real(address, row, f, day, start, place, was)    # it landed: only its answer was lost
+                self._made_real(row, f, place, was, {"stale": e.get("etag"), "tried": False})    # only its answer was lost
                 continue
             if state != "ok" or e.get("status") == "cancelled" or not google_cal.note_as_written(
                     e, title(f), day, start, place=row["shown"], busy=row["busy"] == BUSY):
@@ -2009,29 +2011,25 @@ class MailDates:
                                      e.get("etag"))
             if out.kind == "unknown":
                 return
-            if out.kind == "ok":
-                self._made_real(address, row, f, day, start, place, e.get("etag"))
+            if out.kind == "ok" and out.etag:
+                self._made_real(row, f, place, e.get("etag"), {"etag": out.etag})
             elif out.kind == "changed":
                 self._mark(row["key"], HIS, row["shown"])
             else:
                 return                             # Google is having trouble: next tick
 
-    def _made_real(self, address: str, row, f: Found, day: date, start: datetime, place: str, was: str | None) -> None:
-        """That change is on his calendar. `was`: the version it was made on."""
-        self._mark(row["key"], BUSY, place)
-        self._card_follows(address, row, day, start, place or row["shown"], was)
-        if row["busy"] == 0:                       # written free before: the next digest names it
-            self.ledger.event("mail_date_real", {"title": title(f), "day": row["day"], "at": _at(row), "place": place})
-
-    def _card_follows(self, address: str, row, day: date, start: datetime, place: str, was: str | None) -> None:
-        """The App's own change to a note isn't his: a move card that showed the version just before it goes by this one."""
-        for m in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (MOVE_ASKED + "%",)).fetchall():
-            asked = json.loads(m["value"])
-            if was and asked.get("old") == row["key"] and asked.get("etag") == was:
-                state, e = self.google.look(address, row["event_id"])
-                if state == "ok" and google_cal.note_as_written(
-                        e, title(Found(row["what"], day, row["kind"])), day, start, place=place, busy=True):
-                    self.ledger.set_meta(m["key"], json.dumps({**asked, "etag": e.get("etag")}))
+    def _made_real(self, row, f: Found, place: str, was: str | None, now: dict) -> None:
+        """That change is on his calendar, saved at once. A move card that showed `was`, the version before it, goes by the
+        one Google's answer named; `stale`, only read since (that answer was lost): the card asks him again (_move_asked)."""
+        with self.ledger.tx() as db:
+            for m in db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (MOVE_ASKED + "%",)).fetchall():
+                asked = json.loads(m["value"])
+                if was and asked.get("old") == row["key"] and asked.get("etag") == was:
+                    self.ledger.set_meta(m["key"], json.dumps({**asked, **now}), db)
+            db.execute("UPDATE mail_dates SET busy=?, shown=? WHERE key=?", (BUSY, place, row["key"]))
+            if row["busy"] == 0:                   # written free before: the next digest names it
+                self.ledger.event("mail_date_real", {"title": title(f), "day": row["day"], "at": _at(row),
+                                                     "place": place}, db=db)
 
     def _mark(self, key: str, busy: int, shown: str) -> None:
         with self.ledger.tx() as db:
@@ -2510,11 +2508,11 @@ class MailDates:
         with self.ledger.tx() as db:
             if card is not None and not self._offers(db, key, card, "mail_dates_family"):
                 return NOT_CURRENT, False
+            if not self._move_state(key, "ask", "known" if seen else "to_family", db):
+                return self._outcome(key), False
             if card is not None:                   # his words decided: no earlier tap's device stands for them
                 db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=0 WHERE kind='mail_dates_family' AND"
                            " target=? AND message_id=?", (iso(self.ledger.now()), key, card))
-            if not self._move_state(key, "ask", "known" if seen else "to_family", db):
-                return self._outcome(key), False
             self._retire_card(key, db)
             if seen:
                 self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "apply"}, db=db)

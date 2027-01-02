@@ -173,6 +173,7 @@ def assertion(email: str, pem: str, now: datetime, scope: str = SCOPE) -> str:
 class Outcome:
     kind: str     # ok | gone | changed | exists | auth | denied | failed | unknown | no_key
     status: int | None = None
+    etag: str | None = None      # the version a write made, when Google's answer says
 
 
 @dataclass(frozen=True)
@@ -745,7 +746,10 @@ class GoogleCalendar:
         except TransportError as e:
             return Outcome("failed" if e.kind == "blocked" else "unknown")
         if r.status in (200, 204):
-            return Outcome("ok", r.status)
+            try:
+                return Outcome("ok", r.status, r.json().get("etag"))
+            except (ValueError, AttributeError):       # a removal says nothing
+                return Outcome("ok", r.status)
         if r.status == 412:
             return Outcome("changed", r.status)
         if r.status == 410:
