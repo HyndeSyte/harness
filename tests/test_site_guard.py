@@ -288,4 +288,4 @@ def test_a_device_or_a_mark_that_cant_be_read_writes_nothing(g):
     assert not g.events()
     pid = L.db.execute("SELECT id FROM proposals ORDER BY created_at DESC").fetchone()[0]
     L.set_meta(f"site_change_by:{pid}", "{torn")
-    assert site_guard.why(L, pid) == site_guard.REMOVED
+    assert site_guard.why(L, pid) == site_guard.UNKNOWN          # a torn note tells nothing, so that is what he reads
