@@ -5,9 +5,11 @@
 1. pytest itself lists every test, by its own rules, so a new test file is in without being named here.
 2. The files are split into PARTS by size. The files in ALONE hold limits of a few seconds on a real clock, so they
    run after the parts, with the machine to themselves.
-3. Each part is its own process with its own temp folder and log. Each log is printed whole.
+3. Each part is its own process with its own temp folder and log. Each log is printed whole, and what a part left
+   running is ended with it.
 4. It passes only if every part passed and the tests that ran are exactly the tests listed in step 1, so a part that
-   stopped early, ran nothing or lost a file fails the job even if it said it was fine.
+   stopped early, ran nothing or lost a file fails the job even if it said it was fine. Skipped tests
+   are named with their reasons and counted; they fail nothing.
 """
 from __future__ import annotations
 
@@ -28,18 +30,25 @@ ALONE = tuple(f"tests/test_{name}.py" for name in (
     "cain_stays_on", "digest_waiting_lines", "discord_keeper", "e2e", "handover_round5", "handover_round6",
     "handover_round7", "handover_round12", "handover_round13", "handover_round14_taps", "handover_round15_taps",
     "handover_round29_taps", "ical", "link_send_deadline", "net_deadline", "outbox_round26", "review_fixes",
-    "watch", "words_match"))
+    "side_by_side", "watch", "words_match"))
 
 
 class Recorder:
-    """Writes each test's id to a file: when listed, or once it has run."""
+    """Writes each test's id to a file: when listed, or once it has run. Skips go to a second file, with the reason."""
 
     def __init__(self, path: str):
-        self.path = path
+        self.path, self.count = Path(path), 0
 
     def _add(self, ids: list[str]) -> None:
-        with open(self.path, "a", encoding="utf-8") as f:
+        self.count += len(ids)
+        with self.path.open("a", encoding="utf-8") as f:
             f.writelines(json.dumps(i) + "\n" for i in ids)
+
+    def pytest_runtest_logreport(self, report):
+        if report.skipped and not hasattr(report, "wasxfail"):            # an expected failure ran: not a skip
+            why = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
+            with self.path.with_suffix(".skips").open("a", encoding="utf-8") as f:
+                f.write(json.dumps([report.nodeid, why]) + "\n")
 
     def pytest_collection_finish(self, session):
         if session.config.option.collectonly:
@@ -68,7 +77,7 @@ def start(args: list[str], root: Path, ids: Path, log: Path) -> subprocess.Popen
 
 
 def stop(proc: subprocess.Popen) -> None:
-    """The process and, on Linux, whatever its tests started."""
+    """The process and, on Linux, whatever its tests started and left, also when it has ended itself."""
     if os.name == "posix":
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -79,7 +88,7 @@ def stop(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def read_ids(path: Path) -> list[str]:
+def read_ids(path: Path) -> list:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
 
@@ -101,8 +110,7 @@ def run(groups: dict[str, list[str]], root: Path, tmp: Path, ends: float) -> tup
                 if proc.poll() is None and not late:
                     continue
                 stopped = proc.poll() is None
-                if stopped:
-                    stop(proc)
+                stop(proc)
                 del going[name]
                 took = f"{time.monotonic() - began:.0f} s"
                 show(f"{name}: {len(groups[name])} files, {took}, exit {proc.returncode}", tmp / f"{name}.log")
@@ -135,9 +143,10 @@ def main(root: Path, parts: int = PARTS, alone: tuple[str, ...] = ALONE, limit_s
         except subprocess.TimeoutExpired:
             code = "none: stopped at the time limit"
         finally:
-            if lister.poll() is None:
-                stop(lister)
-        listed = read_ids(tmp / "listed.ids")
+            stop(lister)
+        listed, count = read_ids(tmp / "listed.ids"), tmp / "listed.count"
+        if not code and (not count.exists() or count.read_text() != str(len(listed))):
+            code = "0, but the list is not whole"
         if code or not listed:
             show("listing the tests", tmp / "listed.log")
             print(f"\nFAILED: the tests could not be listed (exit {code}, {len(listed)} tests)")
@@ -147,11 +156,17 @@ def main(root: Path, parts: int = PARTS, alone: tuple[str, ...] = ALONE, limit_s
         first = split({f: size for f, size in files.items() if f not in alone}, parts)
         print(f"{len(listed)} tests in {len(files)} files: {len(first)} parts at once, then {len(last)} files alone")
         wrong, ran = run({f"part-{n}": names for n, names in enumerate(first, 1)}, root, tmp, ends)
-        if last:
+        if last and time.monotonic() >= ends:
+            wrong.append("the files that run alone were not started: the time limit had passed")
+        elif last:
             more, ran_last = run({"alone": last}, root, tmp, ends)
             wrong, ran = wrong + more, ran + ran_last
         wrong += compare(listed, ran)
-    print("\n" + ("FAILED: " + "; ".join(wrong) if wrong else f"All {len(ran)} tests ran, every part passed."))
+        skips = dict(s for path in sorted(tmp.glob("*.skips")) for s in read_ids(path))
+    print()
+    for name, why in skips.items():
+        print(f"skipped: {name}: {why}")
+    print("FAILED: " + "; ".join(wrong) if wrong else f"{len(ran) - len(skips)} passed, {len(skips)} skipped")
     return 1 if wrong else 0
 
 
@@ -159,5 +174,10 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--one"]:
         import pytest
         sys.path[0] = os.getcwd()                             # as `python -m pytest` has it
-        sys.exit(pytest.main(sys.argv[3:], plugins=[Recorder(sys.argv[2])]))
+        recorder = Recorder(sys.argv[2])
+        result = pytest.main(sys.argv[3:], plugins=[recorder])
+        if result == 0:
+            recorder.path.with_suffix(".count").write_text(str(recorder.count))   # the last word: the ids are all there
+        sys.exit(result)
+    sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main(Path(__file__).resolve().parents[2]))

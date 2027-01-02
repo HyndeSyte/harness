@@ -1,8 +1,10 @@
 """The `pytest` job's runner (.github/scripts/side_by_side.py): several pytest processes at once, red whenever one
 fails, is stopped, ends early or runs nothing, and whenever a listed test did not run."""
 import importlib.util
+import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -35,7 +37,53 @@ def test_all_passing_is_green_and_a_file_nobody_named_is_run(tmp_path, capfdbina
     assert code == 0, out
     assert "8 tests in 4 files: 2 parts at once, then 1 files alone" in out
     assert "===== part-1: " in out and "===== part-2: " in out and "===== alone: 1 files" in out
-    assert "All 8 tests ran, every part passed." in out
+    assert out.splitlines()[-1] == "8 passed, 0 skipped"
+
+
+def test_each_skip_is_named_with_its_reason_and_fails_nothing(tmp_path, capfdbinary):
+    some = ("import pytest\n@pytest.mark.skip(reason='no such tool')\ndef test_x():\n    pass\n"
+            "def test_y():\n    pytest.skip('busy')\n@pytest.mark.xfail\ndef test_z():\n    assert 0\n")
+    code, out = go(repo(tmp_path, good=GOOD, some=some), capfdbinary)
+    assert code == 0, out
+    assert out.splitlines()[-3:] == ["skipped: tests/test_some.py::test_x: Skipped: no such tool",
+                                     "skipped: tests/test_some.py::test_y: Skipped: busy", "3 passed, 2 skipped"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are Linux's")
+def test_what_a_part_leaves_running_is_ended_before_the_files_that_run_alone(tmp_path, capfdbinary):
+    pid = tmp_path / "pid"
+    leaves = (f"import pathlib, subprocess\ndef test_x():\n    p = subprocess.Popen(['sleep', '600'])\n"
+              f"    pathlib.Path({str(pid)!r}).write_text(str(p.pid))\n")
+    clock = (f"import pathlib, time\ndef test_x():\n    stat = pathlib.Path('/proc', pathlib.Path({str(pid)!r}).read_text(), 'stat')\n"
+             "    for _ in range(50):\n        try:\n            if stat.read_text().rsplit(')', 1)[1].split()[0] == 'Z':\n"
+             "                return\n        except (FileNotFoundError, ProcessLookupError):\n            return\n"
+             "        time.sleep(0.1)\n    assert False, 'still running'\n")
+    code, out = go(repo(tmp_path, leaves=leaves, clock=clock), capfdbinary, alone=("tests/test_clock.py",))
+    assert code == 0, out
+
+
+def test_the_files_that_run_alone_are_not_started_past_the_limit(tmp_path, capfdbinary, monkeypatch):
+    now, real = [0.0], sbs.run
+    monkeypatch.setattr(sbs, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+
+    def run(*args):
+        done = real(*args)
+        now[0] += 1000
+        return done
+    monkeypatch.setattr(sbs, "run", run)
+    code, out = go(repo(tmp_path, good=GOOD, clock=GOOD), capfdbinary, alone=("tests/test_clock.py",), limit_s=900)
+    assert code == 1 and "FAILED: the files that run alone were not started: the time limit had passed" in out
+    assert "===== alone" not in out
+
+
+@pytest.mark.parametrize("end", ["p = pathlib.Path(sys.argv[2]); p.write_text(p.read_text().split('\\n')[0] + '\\n')",
+                                 "os._exit(0)"], ids=["cut short", "ended early"])
+def test_a_list_that_is_not_whole_is_red(tmp_path, capfdbinary, end):
+    root = repo(tmp_path, good=GOOD)
+    (root / "conftest.py").write_text("import os, pathlib, sys\ndef pytest_sessionfinish():\n"
+                                      f"    if '--collect-only' in sys.argv:\n        {end}\n")
+    code, out = go(root, capfdbinary)
+    assert code == 1 and "could not be listed (exit 0, but the list is not whole" in out
 
 
 @pytest.mark.parametrize("bad, said", [
