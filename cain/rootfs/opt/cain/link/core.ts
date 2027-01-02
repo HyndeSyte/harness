@@ -261,8 +261,8 @@ export interface SiteVerdict { state: "applied" | "refused" | "expired"; why: st
 export const SITE_HOLD_MS = 30_000;
 export const SITE_SHIP_LINE = "You tapped Ship on your site: it lands in 30 seconds unless you tap Stop.";
 const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its line to him, each tried this often before it is refused
-// The answers from his site the record has as pressed, and how each went where it has that too. On a card of the link's own
-// that it is answered is how: it went in, a Ship once it was shown and told to him (siteShipShown).
+// The answers from his site that the record has as pressed, and how each went where it has that. One on the link's own card
+// went in; a Ship once he was told (siteShipShown).
 export type Pressed = { nonce: string; at: number; said?: Pick<SiteVerdict, "state" | "why"> };
 export const sitePressed = (s: State): Pressed[] => [...Object.values(s.sitePresses ?? {}),
   ...Object.values(s.messages).flatMap((m) => !m.sitePress ? [] : [m.shipping?.site && !m.shipping.told ? m.sitePress : { ...m.sitePress, said: { state: "applied" as const, why: null } }])];
@@ -4782,8 +4782,7 @@ export class Link {
       const r = await this.tapLocked(it, cid, a.card);
       return this.siteVerdict(r, it.site.said, a.card);
     });
-    // After a throw the record alone says how it went, for a save that failed half way can have kept the press all the same:
-    // not in it, it wasn't pressed. In it without an end, or not to be read, it can't be told yet (pending; site.ts leftovers).
+    // After a throw the record alone says: no press in it, it wasn't pressed. Without an end, or not to be read: pending.
     let out: SiteVerdict;
     try { out = await go(); }
     catch (e) {
@@ -4842,7 +4841,6 @@ export class Link {
       this.d.save(s);
     };
     mark();
-    // What the specialist said stands, whether or not the mark can be taken off: it runs out by itself.
     const settle = (said: Pick<SiteVerdict, "state" | "why">) => { try { mark(said); } catch (e) { this.log(`couldn't note that an answer from his site is settled: ${reason(e)}`); } };
     let r: { status: number; body: any } | null = null;
     try { r = await this.d.press({ id, token: "", app: "site", custom_id: cid, message_id: card }); }

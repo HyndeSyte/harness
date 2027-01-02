@@ -475,10 +475,9 @@ export class SiteAnswers {
   }
   // His site says how it ended: it is never judged again, whatever was lost here since.
   private ended(nonce: string): boolean { return this.listed({ nonce, why: null }); }
-  // The three ends of an answer: it went in, it did not, or it can't be told. What a stop or an error left without a word gets
-  // the calendar App's where the link has it, and else the last, once the link no longer waits for that; if it comes still
-  // later, it takes the other's place, here too when home stopped before it was said (settled). Where home's list of them was
-  // lost, what the link still has of a press stands in for it.
+  // An answer went in, or it did not, or it can't be told. What a stop or an error left without a word gets what the link's
+  // record says, and else the last, once the link no longer waits for the calendar App; its later word takes that one's place
+  // (settled). Where home's list of them was lost, the link's record stands in for it.
   private leftovers(): void {
     const st = this.d.store.state(), presses = sitePressed(this.d.load()), on = this.d.store.site().answers;
     const open = new Set(Object.keys(st.pressing ?? {}));
@@ -926,7 +925,7 @@ export class SiteAnswers {
       const r0 = off();
       if (r0) return r0;
       const now = this.d.now();
-      // Home's list of what it posted was damaged: one his DM has already goes on from there, and is no second post and not late.
+      // Home's list of what it posted was damaged: one his DM has goes on from there, no second post and not late.
       if (!begun && b.kind === "message" && st.warned?.["site-kept"] !== undefined && (said = await this.opened(b)) && !said.act && !(said.tap && said.tap.t.device !== dev.id)) {
         let found: Posted | null;
         try {
