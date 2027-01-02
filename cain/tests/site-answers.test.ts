@@ -97,7 +97,7 @@ async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTo
   const logs: string[] = [];
   const alarms = { raised: [] as string[], cleared: 0 };
   const site = new SiteAnswers({
-    link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e) },
+    link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e), siteTalk: (...a) => r.link.siteTalk(...a), siteSent: (...a) => r.link.siteSent(...a) },
     load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
     tokens: () => (o.noTokens ? null : { id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
     alarm: (cause) => { alarms.raised.push(cause); }, clearAlarm: (kind) => { if (!kind) alarms.cleared++; },
