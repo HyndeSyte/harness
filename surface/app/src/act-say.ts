@@ -1,15 +1,16 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
 // (shared/act.ts), so nothing is offered here that home would turn down.
-import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHY, actSet, type ActOn, unwritten } from "../../shared/act";
-import { atCap, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
+import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, actSet, type ActOn, unwritten } from "../../shared/act";
+import { atCap, isUnseen, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
 import { backLine, holder, isAside, isHis, onDay, type Cut, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
 const MIN = 60_000;
-// Nothing is on a thing that is short here: what would turn it down may be the very part that is held back.
-export const can = (t: One, on: ActOn, today: string): boolean => on.act !== "undo" && !isBlind(t) && !("no" in actSet(t, on, today));
+// Nothing is on a thing that is short here: what would turn it down may be the very part that is held back. Nor, without its
+// track, any of the four home takes only from all of it.
+export const can = (t: One, on: ActOn, today: string): boolean => on.act !== "undo" && !isBlind(t) && !(t.slim && ACT_WHOLE.includes(on.act)) && !("no" in actSet(t, on, today));
 
 // His whole set, the likeliest first. `later` is one button that opens the days. `apart`: what ends the whole thing, where he
 // may have done only its next step: that comes first then, and these stand by themselves. So they do on anything with steps,
@@ -118,7 +119,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     if (OWN.includes(r.why ?? "")) return stop(r.why!);
     if (shut) return r.why ? "Not done." : "Not done. It didn't reach Cain.";
     const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
-    const why = got && "no" in got ? ACT_WHY[got.no] : r.why ? stop(r.why) : "It didn't reach Cain.";
+    const why = got && "no" in got ? ACT_WHY[got.no] : r.why === ACT_SAID.changed && ACT_WHOLE.includes(r.on.act) ? NOT_ALL : r.why ? stop(r.why) : "It didn't reach Cain.";
     return `${r.on.act === "undo" ? "Not undone" : "Not done"}. ${why}`;
   }
   if (undone(r, all)) return "Undone.";
@@ -154,6 +155,6 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
 /** The same where its thing is held back since that tap and the lock is shut: how the tap stands, and nothing of it is named. */
 export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: string): string =>
   `${tapLine(r, all, now, today, undefined, false, true)}${r.state === "waiting" ? "" : " Open the lock to see it."}`;
-// How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until a page he can
-// see has drawn it (ActKeep.drew), and ten minutes from then.
-export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? r.shown === undefined || now - r.shown < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);
+// How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until he
+// has seen it (ActKeep.drew), and ten minutes from then.
+export const isFresh = (r: Kept, now: number): boolean => r.state === "waiting" || (r.state === "refused" ? isUnseen(r, now) || now - r.shown! < 10 * MIN : now - (r.heard ?? r.at) < 2 * MIN);

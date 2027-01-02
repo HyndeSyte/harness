@@ -121,7 +121,7 @@ test("once he picked, the page leads with that and that it is with Cain, said on
     acts = { ...ACTS_OFF, on: true, held: () => false, all: [pick], now, undo };
     show(t);
     expect(screen.getByTestId("finding").textContent).toBe(`You picked: ${choice!.opts[1].t}`);
-    expect(screen.getByTestId("tap-line").textContent).toBe("With Cain.");
+    expect(screen.getByTestId("tap-line").textContent).toBe("Cain has it.");
     expect(screen.getByTestId("decide").textContent!.match(/With Cain|Cain has it/g)).toHaveLength(1);
     expect(screen.queryByText(/no question open/)).toBeNull();
     expect(yellow()).toEqual([]);
@@ -132,7 +132,7 @@ test("once he picked, the page leads with that and that it is with Cain, said on
   // With no pick of his known here, Cain still has it.
   acts = { ...ACTS_OFF, on: true, held: () => false };
   show(t);
-  expect(screen.getByTestId("decide").textContent).toContain("With Cain. There is no question open here.");
+  expect(screen.getByTestId("decide").textContent).toContain("Cain has it. There is no question open here.");
   expect(yellow()).toEqual([]);
 });
 test("the colour for pressing is on what is his alone", () => {

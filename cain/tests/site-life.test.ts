@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fitLife, LIFE, type LifeParcel, lifeProblem, openLife } from "../rootfs/opt/cain/surface/shared/life";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { UNREAD } from "../rootfs/opt/cain/link/calendar";
-import { AGAIN_MS, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, type LifeDeps, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
+import { AGAIN_MS, asSent, keyOf, LIFE_BROKEN, LIFE_FILE_MAX, LIFE_LATE, LIFE_REMOVED, LIFE_UNSURE, type LifeDeps, listOf, NONE, readLife, SiteLife } from "../rootfs/opt/cain/link/life";
 import { readMoves } from "../rootfs/opt/cain/link/moves";
 import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { stamped } from "../rootfs/opt/cain/record/marks";

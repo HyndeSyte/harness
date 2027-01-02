@@ -302,7 +302,7 @@ export class ActKeep {
       return () => over.forEach((r) => this.drop(r));
     });
 
-  /** A page he can see has drawn the line of this one. Only the first time counts, and only of a no. */
+  /** He could see the line of this one, by name. Only the first time counts, and only of a no. */
   async drew(id: string): Promise<void> {
     const now = this.d.now();
     if (this.gone() || !this.all.some((r) => r.id === id && isUnseen(r, now))) return;

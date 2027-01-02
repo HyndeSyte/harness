@@ -15,10 +15,10 @@ test("Take it, Cain is offered only where Cain can do the whole of it", () => {
 });
 
 test("a day that has passed says so: his step, his answer, and what Cain was to ask", () => {
-  expect(stepNote({ t: "Measure", s: "now", on: "2027-01-04" }, today)).toBe("Was due Monday");
-  expect(stepNote({ t: "Measure", s: "later", on: "2027-01-04", note: "Two are near" }, today)).toBe("Was due Monday. Two are near");
-  expect(stepNote({ t: "Measure", s: "done", on: "2027-01-04" }, today)).toBe("Monday");
-  expect(stepNote({ t: "Measure", s: "now", on: today }, today)).toBe("Today");
+  expect(stepNote({ t: "Measure", s: "now", on: "2027-01-04" }, false, today)).toBe("Was due Monday");
+  expect(stepNote({ t: "Measure", s: "later", on: "2027-01-04", note: "Two are near" }, false, today)).toBe("Later. Was due Monday. Two are near");
+  expect(stepNote({ t: "Measure", s: "done", on: "2027-01-04" }, false, today)).toBe("Done Monday");
+  expect(stepNote({ t: "Measure", s: "now", on: today }, false, today)).toBe("Today");
   expect(bindLine(of({ choice }), today)).toBe("Your answer was due Monday");
   expect(bindLine(of({ who: "cain", choice }), today)).toBe("Cain was to ask you by Monday");
   for (const who of ["me", "cain"] as const) expect(bindLine(hidden(of({ who, choice })), today)).toBe("Was due Monday");

@@ -200,9 +200,10 @@ export class SiteActs {
       return was?.did && was.k === t.k && this.d.now() - was.at <= UNDO_DAYS * 86_400_000 ? { op: { ...op, undoes: was.did } } : { end: "not" };
     }
     // His page may have it with less of its track (lighter), or without its row, only where another thing has that row too. Every
-    // other field is still compared. What was left of a track may be newer than what he had, so nothing is ended from such a copy.
+    // other field is still compared. No act goes by a note, so without them any counts. A track may be newer than what he had, so
+    // without it nothing is ended, stepped or given to Cain.
     const shared = shown.row !== undefined && list.things.some((x) => x !== raw && isRaw(x) && asShown(x, list.tz, at)?.row === shown.row);
-    const same = [shown, ...(ACT_ENDS.includes(t.act) ? [] : lighter(shown))].flatMap((s) => { const { row: _, ...bare } = s; return shared ? [s, bare] : [s]; });
+    const same = [shown, ...lighter(shown).slice(0, ACT_WHOLE.includes(t.act) ? 1 : undefined)].flatMap((s) => { const { row: _, ...bare } = s; return shared ? [s, bare] : [s]; });
     if (!(await Promise.all(same.map(actShown))).includes(t.shown)) return { end: "changed" };
     return { op: { ...op, ...(t.day ? { day: t.day } : {}), ...(t.pick ? { pick: t.pick } : {}) } };
   }

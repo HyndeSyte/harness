@@ -213,9 +213,9 @@ test("whose a thing with a last day is: his, Cain's by the one name for it, or s
   const says = [made(0, {}), made(1, { who: "cain" }), made(2, { who: "wait" }), told].map((t) => {
     cleanup();
     show({}, { body: { ...life, things: [t] } });
-    return text("last-0").match(/Yours|With Cain|Cain has it|With someone else/g);
+    return text("last-0").match(/Your move|With Cain|Cain has it|Waiting on Cain|Waiting on someone else/g);
   });
-  expect(says).toEqual([["Yours"], ["With Cain"], ["With someone else"], ["With Cain"]]);
+  expect(says).toEqual([["Your move"], ["Cain has it"], ["Waiting on someone else"], ["Waiting on Cain"]]);
 });
 test("a locked row is its name and its day, and one block under them counts the ones he can see", () => {
   const life = makeLife(mockAt);

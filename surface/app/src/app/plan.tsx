@@ -15,7 +15,7 @@ import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { dangerLine, firstFew, holder, hurtsIn, isAside, onDay, turnLine, type One } from "../life";
 import { useHealthNames, useLocked, useThings, type Things } from "../life-now";
-import { isHeld, isShut } from "../sums";
+import { isShut } from "../sums";
 import { useLook } from "../look";
 import { CLEAR, LENGTHS, busyOf, comesBack, doubtOf, guesses, isFirm, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
 import { useSheet } from "../sheet";

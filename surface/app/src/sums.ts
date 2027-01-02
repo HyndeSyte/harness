@@ -14,7 +14,7 @@
 //    a thing and has no mark: src/asks.ts.
 // 4. A tap is taken only on a thing that is drawn whole (isBlind here; asked again at the tap in src/acts.ts).
 // 5. Of money while the lock is shut, and of health on every page that stays short, open or not, a mark changes nothing:
-//    only which part of his life it is and when are said, never its name or another word of it (isOwn).
+//    only which part of his life it is and when are said, never its name or another word of it, nor that it has steps (isOwn).
 // A wrong mark shows an amount. Nothing here can tell.
 import { type Duty, type Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
@@ -34,7 +34,7 @@ export const NO_NAME: Record<AreaId, string> = {
 };
 
 // Its name may be read and the list holds nothing more of it, so there is nothing for the lock to open.
-const MORE = ["whom", "about", "next", "mine", "can", "where", "cost", "time", "ends", "choice", "steps", "from"] as const satisfies readonly (keyof One)[];
+const MORE = ["whom", "about", "next", "mine", "can", "where", "cost", "time", "ends", "choice", "steps", "slim", "from"] as const satisfies readonly (keyof One)[];
 const isBare = (t: One) => t.shows === "name" && MORE.every((f) => t[f] === undefined);
 /** What a page counts as locked: no tap is taken on it here. Whether anything more is behind it is never told. */
 export const isShut = (t: One) => t.cut === "shut";

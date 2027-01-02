@@ -9,7 +9,7 @@ import { todayAt } from "../calendar";
 import { useNow } from "../data";
 import { hasStep } from "../act-say";
 import { useActs } from "../acts";
-import { AREA_NAMES, dayLines, facts, holder, isUp, movedLine, moveLine, nowStep, turnLine, turnOf } from "../life";
+import { AREA_NAMES, dayLines, facts, holder, isUp, movedLine, moveLine, nowStep, placeSay, stepTurn, turnLine, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock } from "../lock";
 import { useLook } from "../look";

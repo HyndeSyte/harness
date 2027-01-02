@@ -18,7 +18,7 @@ import { BigOnes } from "../components/Track";
 import { useGoNeed, useGoThing } from "../go";
 import { firstNeeds, goodFor, moreLine, nearOnes, restful, needLine, type Need } from "../life";
 import { noSum, sumless } from "../lock";
-import { isHeld, isShut, risks } from "../sums";
+import { isShut, risks } from "../sums";
 import { useThings } from "../life-now";
 import { useLook } from "../look";
 import { askId, shareLine } from "../model";
