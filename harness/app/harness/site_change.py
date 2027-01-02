@@ -67,7 +67,7 @@ UNDO_UNSIGNED = ("Not taken: on his site Undo works only under what came of his 
                  "Discord works as ever. Nothing changed.")
 UNDO_FOR = ("If all of it goes through and can be put back, you can undo it from the receipt for 7 days, unless the event "
             "has changed since.")
-CAIN_UNDOES = ("Say \"undo that\" to Cain in Discord to take back what was written. If more than one change can be undone, "
+CAIN_UNDOES = ("Say \"undo that\" to Cain in Discord to take back what was written. If that could be another change, "
                "you're asked which.")
 NO_UNDO = ("It can't be undone on your site: only one change to one event, written just as its card showed, can be. "
            + CAIN_UNDOES)

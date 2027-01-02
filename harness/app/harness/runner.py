@@ -26,7 +26,8 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import approvals, choices, commands, effects, policy, prompts, provenance, render, rules, schema, site_guard
+from . import (approvals, choices, commands, effects, mail_dates, policy, prompts, provenance, render, rules, schema,
+               site_guard)
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .config import Config
 from .engines import CallOutcome, Engine, EngineError, EngineResult, call_with_retries
@@ -1519,6 +1520,8 @@ class Runner:
                 if reason == "deadline":
                     self._reply(db, job, f"That didn't finish ({reason_text(reason, engine)}), "
                                          "so I'm running it once more.", kind="notice")
+            elif reason == "interrupted" and mail_dates.on_its_way(self.ledger, job["id"]):
+                pass                                   # his Apply on a mail card: the date goes on, and that is what he hears
             else:
                 self._reply(db, job, f"I couldn't finish that: {reason_text(reason, engine)}. "
                                      f"Nothing was done. {self._next_after_fail(job, reason)}")
