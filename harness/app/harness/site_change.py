@@ -57,7 +57,7 @@ UNDO_BY = "site_change_undo_by:"          # + an Undo button's nonce: its tap as
 UNDO_LINE = "you tapped Undo on your site: "
 UNDO_GONE = "That Undo wasn't taken: it was already used, or it isn't open any more. Nothing more was changed."
 UNDO_NOT_DONE = "That Undo didn't go through and nothing changed. It is still open."
-UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain in Discord to ask for it again."
+UNDO_NOT_BEGUN = "That Undo didn't start, so nothing changed. Say \"undo that\" to Cain in Discord and you get its button again."
 UNDO_UNSURE = ("It isn't certain whether that Undo went through. Your calendar shows how it is now, and "
                "nothing is undone again by itself.")
 UNDO_FAILED = ("That Undo didn't go through. What came of it is said under your message, and nothing is written again by "
@@ -67,8 +67,7 @@ UNDO_UNSIGNED = ("Not taken: on his site Undo works only under what came of his 
                  "Discord works as ever. Nothing changed.")
 UNDO_FOR = ("If all of it goes through and can be put back, you can undo it from the receipt for 7 days, unless the event "
             "has changed since.")
-CAIN_UNDOES = ("Say \"undo that\" to Cain in Discord to take back what was written. If that could be another change, "
-               "you're asked which.")
+CAIN_UNDOES = "Say \"undo that\" to Cain in Discord and you get a message with a button to take back what was written."
 NO_UNDO = ("It can't be undone on your site: only one change to one event, written just as its card showed, can be. "
            + CAIN_UNDOES)
 NO_UNDO_PART = "It can't be undone on your site: not all of it went through. " + CAIN_UNDOES
@@ -782,7 +781,7 @@ class Change:
     `tz`: his home time, asked for at each tap."""
 
     answers, line, gone, not_done, open_still = ANSWERS, LINE, GONE, NOT_DONE, "The card is still open."
-    by_words = True                          # "undo that" in Discord takes it back (site_taps.Taps._take)
+    by_words = True                          # "undo that" in Discord gives a button for it (site_taps.Taps._take)
 
     def __init__(self, ledger, press: Callable[[dict], tuple[str, str]], tz: Callable):
         self.ledger, self.press, self.tz = ledger, press, tz

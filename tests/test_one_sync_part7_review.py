@@ -48,22 +48,17 @@ def test_an_undo_with_no_message_or_with_a_change_is_refused(m):
 def test_a_retried_undo_for_one_message_undoes_one_change(m):
     assert m.tells("add the dentist 3 to 4 today", ask(DENTIST))["status"] == "executed"
     assert m.tells("PT moved to 11:30 today", ask(MOVE_PT))["status"] == "executed"
-    which = m.he_says("undo that")
-    for _ in range(2):                                               # two can be undone: he is asked, once, by both tries
-        assert m.handover(paired=OWNER, message=which, undo="last")["status"] == "which"
+    mid = m.he_says("undo that")
+    for _ in range(2):                                               # said once, however often it is handed over
+        assert m.handover(paired=OWNER, message=mid, undo="last")["status"] == "which"
         m.c.tick()
     assert [r[0] for r in m.ledger.db.execute("SELECT undo_state FROM calendar_changes")] == ["open", "open"]
-    assert m.ledger.db.execute("SELECT COUNT(*) FROM outbox WHERE text LIKE '%Which one%'").fetchone()[0] == 1
-    mid = m.he_says("undo the PT one")
-    moved = m.ledger.db.execute("SELECT j.message_id FROM calendar_changes x JOIN jobs j ON j.id=x.job_id"
-                                " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1").fetchone()[0]
-    first = m.handover(paired=OWNER, message=mid, undo=str(moved))
-    assert first["status"] in ("undone", "undoing"), first
+    assert m.ledger.db.execute("SELECT COUNT(*) FROM outbox WHERE text LIKE '%Undo which%'").fetchone()[0] == 1
+    m.tap("Undo 1")
     for _ in range(3):
         m.c.tick()
     assert m.gmail_times(PT_ID) == ("12:00", "13:00")
-    again = m.handover(paired=OWNER, message=mid, undo=str(moved))   # Cain's retry of the same message
-    assert "Nothing more was undone" in again["said"], again
+    assert m.handover(paired=OWNER, message=mid, undo="last")["status"] == "which"       # Cain's retry, after it
     for _ in range(3):
         m.c.tick()
     assert len(dentists(m)) == 1, "the older change stays"

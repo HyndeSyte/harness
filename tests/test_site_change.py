@@ -93,7 +93,7 @@ def test_typed_on_his_site_then_the_card_then_his_signed_tap_and_one_write(s):
     told = [x for x in s.told() if "Do it on your site" in x]         # which change, and what to do if it wasn't him
     assert len(told) == 1 and told[0].endswith(
         'you tapped Do it on your site: Add "Dentist" on Wednesday, Nov 11, 3:00 to 4:00 PM. Gmail calendar. '
-        'If that wasn\'t you, say "undo that" here.'), told
+        'If that wasn\'t you, say "undo that" here and you get a button to undo it.'), told
     again = s.m.handover(paired=OWNER, message=s.last)                   # the link asks again: the same word
     assert again["status"] == "done" and len(s.events()) == 1            # what came of it since
     assert s.taps(site=card)["status"] == "done"                                  # a second tap on the card now used: the same

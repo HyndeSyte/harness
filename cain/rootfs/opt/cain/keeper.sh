@@ -7,8 +7,9 @@
 #                                        (its last 30 minutes); without it, his newest message.
 #                                        --change: the change built from his words, as
 #                                        {"changes":[...]} (CLAUDE.md, Calendars); done with no card
-#                                        unless only he can decide. --undo: take back his last
-#                                        change ("last"), or the one made from that message id;
+#                                        unless only he can decide. --undo: he gets a message
+#                                        with a button for each change that can be undone ("last"),
+#                                        or each made from that message id, and his tap undoes it;
 #                                        needs --message, his message asking for it, and never
 #                                        goes with --change
 #                                        --smoke: never makes a request a smoke step's; a handover
