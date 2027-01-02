@@ -20,6 +20,7 @@ export const isPrivate = (a: AreaId) => a === "money" || a === "health";
 export interface One extends Thing {
   told?: true; // he said none of its choices would do, and nothing has changed since: it is Cain's move (src/life-now.ts). Set only from what home said it did
   cut?: Cut; // most of it was left out before a screen got it (src/sums.ts)
+  settled?: { who: Thing["who"]; same: boolean }; // whose it is, and whether its next step is the one that is on, from before words were left out of both (sumless, src/lock.ts)
   bare?: true; // with cut "open" only: nothing more is held of it than is shown
   placed?: true; // it has places (where) that the lock holds back
   decideBy?: string; // with cut only: the last day its choice is safe, a day and never words
@@ -51,7 +52,7 @@ export const byDay = (a: One, b: One) => (bindDay(a) ?? a.by ?? LAST).localeComp
 export const isAside = (t: One, today: string) => asideOn(t, today, bindDay(t));
 // Whose move it is. Every page, row and count asks here, and nothing asks the thing's own word for it: what its next step says
 // is newer, and what he has just answered is Cain's.
-export const holder = (t: One): Thing["who"] => (t.told ? "cain" : whoOf(t));
+export const holder = (t: One): Thing["who"] => (t.told ? "cain" : (t.settled?.who ?? whoOf(t)));
 export const isHis = (t: One, today: string) => isOpen(t) && holder(t) === "me" && !isAside(t, today);
 
 const STILL = ". Still open.";
@@ -103,6 +104,8 @@ export function moveLine(t: One, today: string): string {
 /** It has steps, here or only at home (`slim`). */
 export const hasTrack = (t: One) => !!(t.steps || t.slim);
 export const nowStep = (t: One) => (t.cut ? undefined : t.steps?.find((s) => s.s === "now"));
+/** Its next step is the one that is on. */
+export const sameStep = (t: One): boolean => t.settled?.same ?? saysSame(t.next, nowStep(t)?.t);
 // "still" is no one's: the thing is over, or put off.
 export type Turn = "his" | "cain" | "waits" | "still";
 export const turnOf = (t: One, today: string): Turn => (t.end || isAside(t, today) ? "still" : ({ wait: "waits", cain: "cain", me: "his" } as const)[holder(t)]);
@@ -110,7 +113,7 @@ export const turnLine = (t: One, today: string, turn = turnOf(t, today)) => ({ h
 // Whose the step is that is on. The thing's, but where his move is another than that step and someone else has the step.
 export function stepTurn(t: One, today: string): Turn {
   const turn = turnOf(t, today), on = nowStep(t);
-  return turn !== "his" || !on?.who || on.who === "me" || saysSame(t.next, on.t) ? turn : on.who === "wait" ? "waits" : "cain";
+  return turn !== "his" || !on?.who || on.who === "me" || sameStep(t) ? turn : on.who === "wait" ? "waits" : "cain";
 }
 export const movedLine = (t: One, today: string) => (t.moved ? `Last moved ${onDay(t.moved, today)}` : null);
 // How a step stands, its day and its note. Of the one that is on, its label says how (Turn in components/Track.tsx). A day
@@ -121,10 +124,11 @@ export const stepNote = (s: Step, over: boolean, today: string) => {
 };
 // Where it stands in its steps, in words: seen beside the bar, and heard.
 export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "now")) => (!t.steps ? "Its steps didn't fit" : i < 0 ? "Every step is done" : `Step ${i + 1} of ${t.steps.length}`);
+/** What comes next is his own next step, another than the one that is on. */
+export const nextOwn = (t: One, today: string): boolean => turnOf(t, today) === "his" && !!t.next && !sameStep(t);
 // What comes next. When it is his, that is what his next step says; the step's own words may be about the whole of it.
 export function nextSay(t: One, today: string): string | null {
-  const on = nowStep(t)?.t;
-  const next = turnOf(t, today) === "his" && t.next && !saysSame(t.next, on) ? t.next : on;
+  const next = nextOwn(t, today) ? t.next : nowStep(t)?.t;
   return next === SHORT ? next : next ? `Next: ${next}` : null;
 }
 const low = (s: string) => s.startsWith("Cain") ? s : s[0].toLowerCase() + s.slice(1);

@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterStep } from "../../shared/act";
 import { AREAS, cleanLife, type Step, type Thing } from "../../shared/life";
-import { bigOnes, stepSay } from "../src/life";
+import { bigOnes, type One, SHORT, stepSay, stepTurn, turnOf } from "../src/life";
 import { day, night } from "../src/look";
 import { hidden, NO_NAME } from "../src/sums";
 
@@ -25,7 +25,7 @@ import { ThingActs } from "../src/components/Acts";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
-import { shut, unlock } from "../src/lock";
+import { shut, sumless, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -306,6 +306,20 @@ test.each([["his own", "Ask for two samples", 1], ["the same step again", "choos
   expect([screen.getAllByTestId("turn").map((e) => e.textContent), by.querySelectorAll('[data-testid="turn"]').length, line.textContent]).toEqual([[apart ? "Your move" : "Waiting on someone else"], apart, `Next: ${apart ? next : "Choose the wood"}`]);
   // One step never has two owners: whose it is goes by the step that is on, and his is said only of another next step.
   expect(["Waiting on someone else", "Your move"].map((w) => row.textContent!.includes(w))).toEqual([true, !!apart]);
+});
+test("on Today, which says no amount, a thing keeps its owner, and his move its mark, whatever words an amount took with it", () => {
+  const pays = ["Pay $40 down", "Pay $60 more", "Sort the $900 wood"], wrong: unknown[] = [];
+  for (const who of ["me", "cain", "wait"] as const) for (const has of [undefined, "me", "cain", "wait"] as const) for (const next of [undefined, "Ask for two samples", ...pays]) for (const mine of [undefined, "Measure it", ...pays]) {
+    const t: One = thing({ who, next, mine, steps: [{ t: pays[2], s: "now", ...(has && { who: has }) }, { t: "Build it", s: "later" }] }), bare = sumless(t);
+    if (turnOf(bare, TODAY) !== turnOf(t, TODAY) || stepTurn(bare, TODAY) !== stepTurn(t, TODAY)) wrong.push([who, has, next, mine]);
+  }
+  expect([wrong.length, wrong[0]]).toEqual([0, undefined]);
+  for (const step of ["Choose the wood", pays[2]]) {
+    big(sumless(thing({ next: pays[0], steps: STEPS.map((s) => (s.s === "now" ? { ...s, t: step, who: "wait" } : s)) })));
+    const turn = screen.getByTestId("turn");
+    expect([turn.textContent, turn.parentElement!.textContent, text("place")]).toEqual(["Your move", `${SHORT}Your move`, "Step 2 of 3. Waiting on someone else"]);
+    cleanup();
+  }
 });
 test("a track that had no room says so where it would stand, on its sheet and among the big ones, and its thing is still one of steps", () =>
   opened({ mine: undefined, next: undefined, steps: undefined, slim: true }, () => {

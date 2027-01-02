@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, type ActOn, actSet } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { afterPick, dayNo, FAILED, isFresh, named, noLater, NO_UNDO, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
+import { afterPick, dayNo, FAILED, isFresh, named, noLater, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -326,6 +326,13 @@ describe("on the pages", () => {
     rerender(page({ ...t, who: "wait", whom: "the yard" }));
     expect(screen.queryByTestId("days")).toBeNull();
   }, 20_000);
+  test.each([["shut", false], ["open", true]])("a choice that waits on someone else has no day to name and nothing to pick, lock %s", async (_, isOpen) => {
+    const t: One = { ...of("Winter hay"), shows: "all", who: "wait", whom: "the yard", choice: { q: "Which?", opts: [{ t: "The barn", day: true }, { t: "The shed" }] } };
+    render(wrap(<ThingActs t={t} today={TODAY} choose />));
+    await ready();
+    if (isOpen) await act(() => unlock(async () => true));
+    expect([screen.getByTestId("picks").textContent, ...["pick-0", "pick-1", "days"].map((id) => screen.queryByTestId(id))]).toEqual([expect.stringContaining(ACT_WHY.waits), null, null, null]);
+  }, 20_000);
   test("the days open for one option close when the choice is another one, and never send the option that took its place", async () => {
     const t = of("Winter hay"), opts = [{ t: "The barn", day: true as const }, { t: "The shed", day: true as const }], one: One = { ...t, choice: { ...t.choice!, opts } };
     const page = (now: One) => wrap(<ThingActs t={now} today={TODAY} choose />);
@@ -612,7 +619,7 @@ describe("on the pages", () => {
       for (const [path, page, at] of [["/load", null, "tap-bar"], ["/taps", <Taps />, "tap-0"]] as const) {
         mockPath = path;
         render(wrap(page, { ...acts(gone), short: () => lockNow() !== "open" })); // short since he tapped it
-        expect([isOpen, !!screen.queryByTestId(`${at}-undo`), screen.queryByTestId(`${at}-no-undo`)?.textContent]).toEqual([isOpen, isOpen, isOpen ? undefined : NO_UNDO]);
+        expect([isOpen, !!screen.queryByTestId(`${at}-undo`), screen.queryByTestId(`${at}-no-undo`)?.textContent]).toEqual([isOpen, isOpen, isOpen ? undefined : "Open the lock to undo it."]);
         cleanup();
       }
     }
@@ -886,7 +893,7 @@ describe("on the pages", () => {
       act(shut);
       cleanup();
     }
-    render(wrap(null, acts(tap({ t: "Ring about the knee", a: "health" }))));
+    render(wrap(null, acts(tap({ k: life.things.find((t) => t.a === "health")!.k, t: "Ring about the knee", a: "health" }))));
     expect([given(), screen.queryByTestId("tap-bar")]).toEqual(["", null]);
     await open();
     expect(screen.getByTestId("tap-bar-line").textContent).toBe("Something private: Done.");

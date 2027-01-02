@@ -95,7 +95,8 @@ export const NOT_UNDONE = "This device couldn't save the undo, so nothing change
 // Home can't say which it was: so what he can do.
 const NOT_ALL = "It changed, or you didn't have all of it here. Look again, or tell Cain.";
 export const NOT_TAKEN = "Not taken. See how it stands now.";
-export const NO_UNDO = "It can't be undone here until it's back in the list.";
+// Its thing isn't whole while the lock is shut, and that alone is in the way.
+export const NO_UNDO = "Open the lock to undo it.";
 export const FAILED = { missed: NOT_TAKEN, tap: NOT_KEPT, back: NOT_BACK, undo: NOT_UNDONE };
 // A kept tap holds its thing as it came. Where its own page isn't, it is named only as far as its mark lets it be, open or
 // shut (cut), as on any page that stays short.
