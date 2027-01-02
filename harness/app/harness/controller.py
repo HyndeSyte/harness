@@ -3311,10 +3311,12 @@ class Controller:
                 return no
         self.ledger.ingest([Decision(inc, True, None, None)])
         self._site_press = inc.update_id if plain else None
+        if site:                               # for an Undo it asks for (site_guard.undoing)
+            self.ledger.pressing = str(p.get("by") or "") if signed else site_press.device_of(p.get("device")).get("id", "")
         try:
             got = self.callbacks.handle(inc)
         finally:
-            self._site_press = None
+            self._site_press = self.ledger.pressing = None
             if plain:
                 site_press.settle(self.ledger, inc.update_id)
         return str(got or ""), (self.callbacks.site_said if site else "")
