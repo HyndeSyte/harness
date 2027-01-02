@@ -19,7 +19,7 @@
 // explicit unknown. So a request someone holds and forwards late runs at most once, and an
 // answer the specialist can't verify is no answer.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { carry, checkpoint, type Clock, markerText, readMarker, ranSince, type Stamp, stamp, systemClock, validStamp } from "./clock";
 
@@ -35,12 +35,21 @@ export function syncFolder(dir: string): void {
   try { fsyncSync(d); } finally { closeSync(d); }
 }
 
+// writeSync may write only part of what it is given (a disk nearly full): the rest follows, or it throws.
+export function writeAll(fd: number, text: string, write: (fd: number, b: Uint8Array) => number = writeSync): void {
+  for (let b: Uint8Array = Buffer.from(text); b.length;) {
+    const n = write(fd, b);
+    if (!(n > 0)) throw new Error("the disk took only part of a file");
+    b = b.subarray(n);
+  }
+}
+
 // Lines added durably: written, synced, and the folder synced when the file is new.
 export function appendSynced(path: string, text: string, sync: (dir: string) => void = syncFolder): void {
   let made = false;
   try { statSync(path); } catch (e: any) { if (e?.code === "ENOENT") made = true; else throw e; }
   const fd = openSync(path, "a", 0o640);
-  try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeAll(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
   if (made) sync(dirname(path));
 }
 
@@ -50,7 +59,7 @@ export function writeSynced(path: string, body: string, sync: (dir: string) => v
   const tmp = `${path}.tmp`;
   const fd = openSync(tmp, "w", 0o600);
   try {
-    try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
+    try { writeAll(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(tmp, path);
   } catch (e) { try { rmSync(tmp, { force: true }); } catch { /* what failed first is told */ } throw e; }
   sync(dirname(path));
