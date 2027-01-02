@@ -432,7 +432,8 @@ with no minute in the question. No list goes as on until the site has said that 
 that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
 hasn't been said sent, from half a minute after its time.
 Your phone hears of a reminder's own trouble only when one you count on won't come, or may not have: "Some of your calendar reminders may
-not come", with the time to look at in your calendar. One message names all that is open then; what opens later comes in the next one, at once, and each is told once.
+not come", with the time from when on to look at your calendar, until you hear that they are set again. One message covers the whole outage. Another comes
+only for an event before that time, or once on each new day, by day, at the first event at stake.
 Each stays open until a fact ends it: your calendar was read, the site has the reminder, or its time passed. Once none is open, one line says that your site answers again and your calendar is read, if you were told of any. It comes when
 something has been wrong for 10 minutes and your site hasn't got a reminder that came due since or does within the hour; within the hour before an event
 starts that has no minutes to go by; after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them;

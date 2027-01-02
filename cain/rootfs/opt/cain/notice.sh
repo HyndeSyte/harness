@@ -387,7 +387,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     reminder-missed) T="A calendar reminder may not have reached you"
       M="Look at your calendar${2:+ $2}. An alert that named no event may have been this one. If none came, open your site on your phone and see that alerts are on. Until they are, others may not come either." ;;
     reminders-stuck) T="Some of your calendar reminders may not come"
-      M="Look at your calendar${2:+ $2}. Until you hear that they are set again, others may not come either." ;;
+      M="Look at your calendar${2:+ $2,} until you hear that they are set again." ;;
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.

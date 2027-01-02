@@ -13,7 +13,7 @@ const LINK = ["reminders.ts", "shown.ts"].map((f) => read(join(AT, "link", f))).
 
 // By notice.sh's kind. All of each: what he does, and what happens until then.
 const HIS: Record<string, RegExp[]> = {
-  "reminders-stuck": [/^Look at your calendar for 3:00 PM\. /, /Until you hear that they are set again, others may not come/],
+  "reminders-stuck": [/^Look at your calendar for 3:00 PM, until you hear that they are set again\.$/],
   "reminder-missed": [/^Look at your calendar for 3:00 PM\. /, /open your site on your phone and see that alerts are on\. Until they are, others may not come/],
 };
 // What ends one, by notice.sh's group: only after he was told (notice.sh keeps what stands).
@@ -66,7 +66,7 @@ test("what comes to him says what to do, where, and what happens until then", ()
     const p = Bun.spawnSync(["bash", join(AT, "notice.sh"), "text", kind, where]), [title, message] = p.stdout.toString().split("\n");
     expect([kind, p.exitCode]).toEqual([kind, 0]);
     plain(title); plain(message); expect(message.length).toBeLessThan(260);
-    if (where) for (const s of says) expect(message).toMatch(s); else expect(message).toMatch(/^Look at your calendar\. /);
+    if (where) for (const s of says) expect(message).toMatch(s); else expect(message).toMatch(/^Look at your calendar(?:\. | until you hear)/);
   }
   for (const m of body(NOTICE, /^cleared_text\(\)/m).split("remindersoff)")[1].split(";;")[0].matchAll(/C[TM]="([^"]+)"/g)) plain(m[1]);
 });

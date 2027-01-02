@@ -2,7 +2,7 @@
 
 ## 0.35.54
 
-- Your phone hears about the calendar reminders themselves only when one you count on may not come, or may not have reached you. The message gives the time to look at in your calendar.
+- Your phone hears about the calendar reminders themselves only when one you count on may not come, or may not have reached you. One message covers the whole trouble: it gives the time from when on to look at your calendar. On each new day there can be one more.
 - Everything else about them is repaired or tried again without a word to you.
 - One line says so when your site answers again and your calendar is read, if you were told.
 

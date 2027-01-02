@@ -691,10 +691,10 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
   });
 });
 
-const stuck = (where = "") => `push|**Some of your calendar reminders may not come** Look at your calendar${where}. Until you hear that they are set again, others may not come either.`, STUCK = stuck();
+const stuck = (where = "") => `push|**Some of your calendar reminders may not come** Look at your calendar${where && `${where},`} until you hear that they are set again.`, STUCK = stuck();
 const WORKS = "quiet|Your site answers again and your calendar is read, so your calendar reminders are set there again.", CHANGED = "quiet|The last alert about your calendar reminders no longer applies.";
 const missed = (where = "") => `push|**A calendar reminder may not have reached you** Look at your calendar${where}. An alert that named no event may have been this one. If none came, open your site on your phone and see that alerts are on. Until they are, others may not come either.`;
-const KEY = "0123456789abcdef", other = (n: number) => `${n}`.padStart(16, "0"), two = (s: string) => s.split(" ") as [string, string];
+const HEX = "0123456789", KEY = `${HEX}abcdef`, other = (n: number) => `${n}`.padStart(16, "0"), two = (s: string) => s.split(" ") as [string, string];
 const code = (w: ReturnType<typeof world>, what: string, state: string, where = "", key = KEY) => w.run("tell", "reminders", what, state, where, key).exitCode;
 // link/reminders.ts says these again and again while they stand.
 test("reminders that may not come: said once, at night too, tried again when missed, and its end said once", () => {
@@ -740,7 +740,7 @@ test("reminders: the same troubles are said once, by their key, others at once, 
   expect(all.map(([where, n]) => code(w, "stuck", "on", where, other(n)))).toEqual([0, 0, 0, 0, 0, 0]);
   expect(w.lines("bot")).toEqual([" for 4:20 PM", " for 4:20 PM", " for anything added or moved since 1:00 PM", ""].map(stuck));
   // With no key it can't be told from another: refused.
-  for (const key of ["", "0123", "0123456789ABCDEF", "0123456789abcdef0"]) expect([key, code(w, "stuck", "on", "", key), w.lines("bot").length]).toEqual([key, 2, 4]);
+  for (const key of ["", "0123", KEY.toUpperCase(), `${KEY}0`]) expect([key, code(w, "stuck", "on", "", key), w.lines("bot").length]).toEqual([key, 2, 4]);
   // The next reaches nothing: no yes, and the end is said all the same, for he had the first.
   const n = world({ ha: false }); n.env.NOTICE_HOUR = "14"; bot(n, ""); code(n, "stuck", "on", "for 4:20 PM"); bot(n, "exit 1"); expect([code(n, "stuck", "on", "for 5:20 PM", other(5)), code(n, "stuck", "on", "for 5:20 PM", other(5))]).toEqual([5, 5]); bot(n, ""); expect([code(n, "none", "on"), n.lines("bot")]).toEqual([0, [stuck(" for 4:20 PM"), WORKS]]);
   // None reached anything: no yes and no end. Tried again it says what is so then, and never from another day by the tick.
