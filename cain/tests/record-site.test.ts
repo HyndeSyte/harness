@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_BYTES, parseRequest, plan, rowHash, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { MAX_BYTES, owedThings, parseRequest, plan, rowHash, type Hold, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { thingHash } from "../rootfs/opt/cain/record/things.ts";
 import { sameWords, stamped, unstale } from "../rootfs/opt/cain/record/marks.ts";
 import { NOT_SENT, siteDir, siteProblem, siteSummary } from "../rootfs/opt/cain/record/site.ts";
@@ -261,6 +261,18 @@ describe("the step he did", () => {
     const held = tap("step", "P11", files({ mine: "The bill" }), {}, { P11: hold("laptop:abc") });
     expect(held.writes.get("state/notes/P11.md")).toContain(GONE);
     expect(held.writes.get("state/notes/P11.md")).not.toContain("bill");
+  });
+  test("it is owed until somebody writes what comes next, or it isn't Cain's any more", () => {
+    const owed = (t: object) => owedThings(life([thing("P44"), t]), PENDING, null, null, T0)?.steps;
+    for (const more of [{}, { next: "Measure the gate, then ask both of the makers for a price and a day" }])
+      expect(owedThings(after(files(more), tap("step", "P11", files(more)))[F]!, PENDING, null, null, T0)!.steps).toEqual({ count: 1, items: ["P11"] });
+    const left = thing("P11", { who: "cain", next: STEP_NEXT });
+    expect(owed(left)).toEqual({ count: 1, items: ["P11"] });
+    for (const t of [{ ...left, next: "Order the gate" }, { ...left, who: "me" }, { ...left, end: "done", ended: "2026-11-01" }, { ...left, next: undefined }]) expect(owed(t)).toBeUndefined();
+    // One he put off waits for its day, and one a session holds is that session's to write.
+    for (const [t, named] of [[{ ...left, when: "later", back: "2099-01-01" }, false], [{ ...left, when: "later", back: "2020-01-01" }, true], [{ ...left, when: "parked" }, false],
+      [{ ...left, when: "later", back: "2099-01-01", by: "2020-01-01" }, true], [{ ...left, when: "parked", by: "2020-01-01", guess: true }, false], [{ ...left, when: "parked", by: "2020-01-01" }, true]] as const) expect(owed(t) !== undefined).toBe(named);
+    for (const [who, named] of [["laptop:abc", false], ["cain", true]] as const) expect(owedThings(life([thing("P44"), left]), PENDING, null, null, T0, { P11: hold(who) })?.steps !== undefined).toBe(named);
   });
   test("a session that holds the item gets the note, and Cain hears it has", () => {
     const f = files(), out = tap("step", "P11", f, {}, { P11: hold("laptop:abc") });
