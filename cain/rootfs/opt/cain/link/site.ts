@@ -814,7 +814,7 @@ export class SiteAnswers {
     return run;
   }
   private drops(): string | null { return this.d.talkIn ?? null; }
-  private failWhy = "";                                 // why the last delivery of a message from his site didn't go
+  private failWhy = "";                                 // why the last try of an entry didn't finish it
   private damaged = false;                              // the thread file couldn't be read: the alarm went, once
   private unreadAt: number;                             // when it last couldn't be, or this run began (stuckAlarm)
   private stuckAlarmed = "";                            // what is stuck now, a message or an answer, whose alarm went (stuckAlarm)
