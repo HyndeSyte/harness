@@ -159,18 +159,26 @@ const CHOICE = {
   lacks: [(v) => Array.isArray(v) && v.length <= 3 && v.every(line(120)[0]), "not at most 3 plain lines"],
 } satisfies Record<keyof Choice, Rule>;
 const STEP = { t: line(40), s: among(STEP_STATES), who: among(WHO), on: DAY, note: line(60) } satisfies Record<keyof Step, Rule>;
+// Short links, by host: each of these and all under it. The list Cain's gate holds his own links to (SHORTENERS in gate/cain.ts),
+// copied, as the gate reads no file of another folder; cain/tests/short-links.test.ts keeps the two equal.
+export const SHORTENERS: readonly string[] = [
+  "bit.ly", "bitly.com", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "v.gd", "buff.ly", "rebrand.ly", "cutt.ly",
+  "shorturl.at", "tiny.cc", "rb.gy", "lnkd.in", "s.id", "t.ly", "bl.ink", "short.io", "shorturl.com", "trib.al",
+  "dlvr.it", "soo.gd", "clck.ru", "qr.ae", "tr.im", "x.co", "lc.chat", "tiny.one", "surl.li", "shorte.st", "adf.ly",
+  "bc.vc", "ouo.io", "cli.re", "chilp.it", "u.to", "y2u.be", "aka.ms",
+];
 // An address his step opens: https and a plain host, with no name or port in it, nor one spelled to look like another (xn--).
 // Kept out on purpose too, as what he reads on it is its host, and read with what is encoded in it undone:
 // - one with a mail address in it: that is a name, and the other side would read it;
 // - one that carries another address, or is a short link: it opens somewhere else than it says;
 // - a host of a network at home: it opens nowhere else, and names what stands there.
-const LINK = /^https:\/\/([^/?#]+)((?:[/?#][\w./?#!&()*+,;=:%~@$'-]*)?)$/;
+const LINK = /^https:\/\/([^/?#]+)((?:[/?#][\w./?#!&()*+,;=:%~@$'|[\]-]*)?)$/i;
 const HOST = /^(?=.{1,253}$)(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
-const NO_HOST = /^(?:www\.)?(?:bit\.ly|t\.co|tinyurl\.com|goo\.gl|lnkd\.in)$|\.(?:local|localhost|internal|intranet|lan|home|arpa)$/i;
-const CARRIES = /[^\s/?#&=:@]@(?:[\w-]+\.)+[a-z]{2,}|https?:|\/\/|=www\./i;
+const NO_HOST = new RegExp(`(?:^|\\.)(?:${SHORTENERS.join("|").replaceAll(".", "\\.")})$|\\.(?:local|localhost|internal|intranet|lan|home|arpa)$`, "i");
+const CARRIES = /[^\s/?#&=:@]@(?:[\w-]+\.)+[a-z]{2,}|https?:|\/\/(?:\[|localhost\b|[^\s/?#&=,+]*\.(?:[a-z]{2}|\d+\.\d+\.\d))|=www\./i;
+// Two slashes alone are a part left empty, as a map has it; only with a host after them do they carry an address.
 // What is encoded more than once is undone as often.
 const plainly = (s: string): string => { const t = s.replace(/%([0-7][\da-f])/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))); return t === s ? s : plainly(t); };
-const NO_LINK = /%(?:25)*40|.https?(?::|%(?:25)*3a)|[^:]\/\/|%(?:25)*2f%(?:25)*2f|=www\.|^https:\/\/(?:(?:www\.)?(?:bit\.ly|t\.co|tinyurl\.com|goo\.gl|lnkd\.in)|[^/?#]+\.(?:local|localhost|internal|intranet|lan|home|arpa))(?:[/?#]|$)/i;
 export const isLink = (s: unknown): s is string => {
   const [, host, path] = (typeof s === "string" && s.length <= 300 && LINK.exec(s)) || [];
   return host !== undefined && HOST.test(host) && !NO_HOST.test(host) && !CARRIES.test(plainly(path!));

@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { CALENDAR } from "./calendar";
 import { fromBase64 } from "./canonical";
-import { asItCame, cleanLife, isLink, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, lighter, openLife, saysSame, sealLife, type Thing, type Step, THINGS_MAX, whoOf } from "./life";
+import { asItCame, cleanLife, isLink, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, type Moves, movesProblem, NO_WORDS, onlyKnownLife, SHORTENERS, lighter, openLife, saysSame, sealLife, type Thing, type Step, THINGS_MAX, whoOf } from "./life";
 import { MAIL } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
@@ -515,10 +515,10 @@ describe("his workouts, beside the list", () => {
 describe("where he finds what his step needs", () => {
   const put = (where: unknown): Life => ({ v: 1, made: "2026-11-11T15:00:00Z", tz: "America/New_York", things: [{ k: "A".repeat(22), t: "Order the feed", a: "farm", who: "me", when: "now", where } as Thing], duties: [], more: 0 });
   const GOOD = ["https://shop.example", "https://a.shop.example/cart?a=1&b=2#top", "https://mail.example/mail/u/0/#drafts", "https://wiki.example/wiki/Help:Home?at=10:30", "https://t.co.example/a",
-    "https://SHOP.example/A", "https://maps.example/@40.1,-73.2,15z", "https://video.example/@zebra", "https://code.example/zebra@18.2.0/index.js", "https://shop.example/$40?who='me'", "https://shop.example/xn--a", "https://a-b.shop.example", `https://${"a".repeat(63)}.example`, `https://${"a.".repeat(123)}example`];
+    "https://SHOP.example/A", "https://maps.example/@40.1,-73.2,15z", "https://video.example/@zebra", "https://code.example/zebra@18.2.0/index.js", "https://shop.example/$40?who='me'", "https://shop.example/xn--a", "https://a-b.shop.example", "HTTPS://shop.example/A", "https://maps.example/maps/dir//Place+One/@40.1,-73.2", "https://maps.example/maps/dir//40.12,-73.45", "https://shop.example/a//", "https://shop.example/?f[0]=a|b", "https://notbit.ly/a", `https://${"a".repeat(63)}.example`, `https://${"a.".repeat(123)}example`];
   const BAD = ["http://shop.example", "javascript:alert(1)", "https://me@shop.example", "https://shop.example:8080/", "https://xn--shp-example.example/", "https://a.XN--shp.example/", "https://a.xn--shp", "https://-a.example", "https://a-.example", "https://a..example", `https://${"a".repeat(64)}.example`, `https://${"a.".repeat(124)}example`, "https://10.0.0.1/", "https://shop", "https://shop.example/a b", "https://shop.example/\"x", `https://shop.example/${"a".repeat(300)}`,
     "https://shop.example/?who=me%40mail.example", "https://shop.example/?who=me%2540mail.example", "https://shop.example/u/me@mail.example", "https://shop.example/?who=m%65%40mail%2Eexample", // a mail address in it
-    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://bit.ly/abc", "https://t.co", // opens somewhere else
+    "https://go.example/?u=https://other.example", "https://go.example/?u=https%3A%2F%2Fother.example", "https://go.example/?u=//other.example", "https://go.example/?u=%2f%2fother.example", "https://go.example/?u=www.other.example", "https://go.example/a//other.example/b", "https://go.example/a///other.example", "https://go.example/?u=//me:pw@other.example", "https://go.example/?u=//10.0.0.1/", "https://go.example/?u=//[::1]/", "https://go.example/?u=//localhost/", "https://bit.ly/abc", "https://t.co", "HTTPS://BIT.LY/a", "https://go.bitly.com/a", ...SHORTENERS.flatMap((h) => [`https://${h}/a`, `https://www.${h}/a`]), // opens somewhere else
     "https://printer.local/", "https://box.home.arpa/a", "https://nas.lan"]; // on a network at home
   test("an https address with a plain host is one, and nothing else is", () => {
     for (const s of GOOD) expect([s, isLink(s)]).toEqual([s, true]);
