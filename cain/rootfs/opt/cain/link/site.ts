@@ -111,7 +111,8 @@ interface SiteState { cursor: number; acked?: number; nonces: Record<string, num
   had?: true;                          // the list of his devices was there once (checkDevices)
   gone?: string[];                     // the devices removed: what one sends after is dropped
   pressing?: Record<string, number>;   // the answers being pressed, by nonce: what a stop or an error leaves here ends in leftovers
-  strange?: Record<string, string> }   // a device that isn't added, and the nonce of its one line on his site (stranger)
+  strange?: Record<string, string>;    // a device that isn't added, and the nonce of its one line on his site (stranger)
+  lost?: true | number }               // the file before this one was damaged: true until he is told, then when he was (tellLost)
 // What the link knows of a message being posted: when its first try began, saved before it, and never changed by how a try
 // went; and `posted`, its copy, once Discord gave the id or home found it in his DM.
 // `tap`: it is his tap on a thing his site shows, as his device signed it, with the key and label it checked out under; here
@@ -156,6 +157,8 @@ const GONE_MAX = 50;                            // the removed devices remembere
 const LOST = "the list of his devices is lost: each has to be added again";
 const LOST_HIM = "the list of your devices was lost; add each one again from your site, then send again only what your site says didn't go in";
 const HIT = "home hit an error on it";
+export const STATE_LOST = "a message you sent from your site may not have reached Cain: home's own list of what was still on its way was damaged. Look in Discord, and send again what isn't there";
+const LOST_STANDS_MS = 24 * 3600_000;
 function bytesAt(path: string): Buffer | null {
   try { return readFileSync(path); }
   catch (e) {
@@ -271,7 +274,8 @@ export class SiteStore {
       talk: obj(t) && typeof t.inbox === "string" && Array.isArray(t.thread) ? { inbox: t.inbox, thread: t.thread } : null };
   }
   saveSite(f: SiteFile): void { writeSecret(this.sitePath, JSON.stringify(f)); }
-  state(): SiteState { return this.kept<SiteState>(this.statePath, (s) => typeof s?.cursor === "number" && !!s.nonces && typeof s.nonces === "object") ?? { cursor: 0, nonces: {} }; }
+  state(): SiteState { return this.kept<SiteState>(this.statePath, (s) => typeof s?.cursor === "number" && !!s.nonces && typeof s.nonces === "object")
+    ?? { cursor: 0, nonces: {}, ...(existsSync(`${this.statePath}.bad`) ? { lost: true as const } : {}) }; }
   saveState(s: SiteState): void { writeSecret(this.statePath, JSON.stringify(s)); }
 }
 
@@ -786,7 +790,7 @@ export class SiteAnswers {
       if (this.damaged) {
         this.damaged = false;
         this.log("the thread for his site reads again");
-        if (!this.alarmed && !this.stuckAlarmed && !this.lateStands()) { try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); } }
+        if (!this.alarmed && !this.stuckAlarmed && !this.lateStands()) this.clear();
       }
       return f;
     } catch (e) {
@@ -1079,7 +1083,7 @@ export class SiteAnswers {
       catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
     } else if (was && !why) {
       if (!this.alarmed && !this.damaged && !this.lateStands()) {
-        try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
+        this.clear();
       }
     }
   }
@@ -1279,9 +1283,7 @@ export class SiteAnswers {
       catch (x) { this.log(`couldn't raise the alarm: ${String(x).slice(0, 80)}`); }
     }
     const stands = this.lateStands();
-    if (this.lateWas && !stands && !this.alarmed && !this.stuckAlarmed && !this.damaged) {
-      try { this.d.clearAlarm?.(); } catch (x) { this.log(`couldn't clear the alarm: ${String(x).slice(0, 80)}`); }
-    }
+    if (this.lateWas && !stands && !this.alarmed && !this.stuckAlarmed && !this.damaged) this.clear();
     this.lateWas = stands;
   }
   // Whether a message whose alarm went for want of an answer still has none (the alarm stands for it, across a restart).
@@ -1363,6 +1365,7 @@ export class SiteAnswers {
     let entries: QueueEntry[], st0: SiteState;
     // Any of its three files unreadable: nothing is asked for, the queue keeps it all, and the alarm follows.
     try { this.d.store.readable(); this.d.store.checkDevices(); st0 = this.d.store.state(); } catch (e) { this.front = null; this.failed(String(e)); return 0; }
+    try { this.tellLost(st0); } catch (e) { this.front = null; this.failed(String(e)); return 0; }
     // What was decided and isn't finished comes first. It holds up nothing else, but the poll counts as failed.
     let owed = "";
     try { this.endEnroll(); this.say(); this.leftovers(); } catch (e) { owed = `what is decided can't be saved or said (${String(e)})`; }
@@ -1443,6 +1446,26 @@ export class SiteAnswers {
   }
   private letGo: { seq: number; end: () => unknown } | null = null;   // how the last entry whose signature was good ends if home can't settle it
   private front: { seq: number; at: number } | null = null;   // the entry the queue waits on
+  // The file of what was still on its way was damaged, and what was in it is gone: he is told once, and that alarm stands a day.
+  private lostSaid = false; private lostStands = false;
+  private tellLost(st: SiteState): void {
+    const now = this.d.now();
+    this.lostStands = !!st.lost;
+    if (st.lost === true) {
+      if (!this.lostSaid) { this.d.alarm?.(STATE_LOST); this.lostSaid = true; }
+      st.lost = now;
+      this.d.store.saveState(st);
+      this.lostSaid = false;
+    } else if (st.lost !== undefined && now - st.lost >= LOST_STANDS_MS) {
+      delete st.lost;
+      this.d.store.saveState(st);
+      this.lostStands = this.cleared = false;
+    }
+  }
+  private clear(): void {
+    if (this.lostStands) return;
+    try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
+  }
   private failed(why: string, cause = "for 10 minutes now"): void {
     const now = this.d.now();
     this.failures++;
@@ -1463,7 +1486,7 @@ export class SiteAnswers {
       // waits past its alarm, one went unanswered past its reminder, or the thread can't be read (each clears it itself once
       // all is well).
       if (!this.stuckAlarmed && !this.damaged && !this.lateStands()) {
-        try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
+        this.clear();
       }
       this.cleared = true;
     }
