@@ -920,26 +920,42 @@ describe("review round 1: one stuck message can't block the queue", () => {
     expect(t.alarms.cleared).toBe(cleared + 1);
   });
 
-  // He is told it didn't go only once his DM was looked in; with no look possible, that home can't tell.
-  test("past its last try it is settled for good: couldn't be delivered on his site, or it can't tell, its nonce spent", async () => {
-    for (const [read, state, why] of [[true, "refused", SITE_WHYS.undelivered], [false, "expired", SITE_WHYS.resend]] as const) {
+  test("past its last try it is settled for good: couldn't be delivered on his site, its nonce spent", async () => {
     const t = await setup();
     const d = await device();
     t.pin(d);
     stuckOn(t, "Doomed");
-    if (!read) t.r.failing.add(`GET /channels/${DM}/messages?`);
     const env = await t.message(d, "Doomed one.");
     t.q.push(env);
     await t.site.tick();
     for (let i = 0; i < TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await t.site.tick(); }
     expect(t.store.state().stuck).toEqual({});
-    expect(t.store.site().answers).toEqual([{ nonce: env.message.nonce, state, why }]);
+    expect(t.store.site().answers).toEqual([{ nonce: env.message.nonce, state: "refused", why: SITE_WHYS.undelivered }]);
     expect(t.store.state().posting ?? {}).toEqual({});
     expect(t.logs.some((l) => l.includes(`after ${TALK_TRIES_MAX} tries`))).toBe(true);
     // The same envelope again settles nothing more.
     t.q.push(env);
     await t.site.tick();
     expect(t.store.site().answers.length).toBe(1);
+  });
+  // One whose post began waits for a look that works, for hours if need be, over a restart and with its device removed.
+  test("its post began and his DM can't be read for hours: it stays, unsaid, and ends by what the first good look finds", async () => {
+    for (const there of [true, false]) {
+      const t = await setup(), d = await device();
+      t.pin(d);
+      const env = await t.message(d, "Unknown one.");
+      if (there) t.r.lose.posts = 1; else t.r.failing.add(`POST /channels/${DM}/messages`);
+      t.r.failing.add(`GET /channels/${DM}/messages?`);
+      t.q.push(env);
+      await t.site.tick();
+      const site = new SiteAnswers({ ...(t.site as any).d });
+      t.store.saveDevices([]);
+      for (let i = 0; i < 3 * TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await site.tick(); }
+      expect([t.store.site().answers, Object.keys(t.store.state().stuck ?? {}).length, Object.keys(t.store.state().posting ?? {}).length]).toEqual([[], 1, 1]);
+      expect(t.alarms.raised.filter((x) => x.includes("hasn't reached Cain for 10 minutes"))).toHaveLength(1);
+      t.r.failing.clear();
+      for (let i = 0; i < 2; i++) { t.r.later(6 * MIN); await site.tick(); }
+      expect([t.thread().map((e) => e.text), t.store.site().answers.map((a) => a.why), t.store.state().stuck, t.store.state().posting ?? {}]).toEqual([there ? ["Unknown one."] : [], there ? [] : [SITE_WHYS.undelivered], {}, {}]);
     }
   });
   test("given up on, and that can't be saved: nothing is said yet, and after a stop it ends one way only", async () => {
