@@ -7,7 +7,7 @@ import { CALENDAR_OFF, CalendarContext, type Calendar } from "../src/calendar-li
 import type { BoardState } from "../src/data";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { Need } from "../src/life";
-import { shut, unlock } from "../src/lock";
+import { shut, sumless, unlock } from "../src/lock";
 import { OwedContext, OWED_OFF } from "../src/owed-live";
 import { toBoard } from "../src/snapshot";
 import { DayStrip } from "../src/components/Strip";
@@ -428,6 +428,10 @@ describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
     show(daysOf([...withDrive, ...night, ev("trip", "2027-01-04", "2027-01-08")]));
     expect([screen.queryAllByTestId(/^(left|ahead)-n$/).length, has("ahead-trip"), has("left-trip")]).toEqual([1, false, true]);
     expect(tomorrowSay(daysOf([...night, ev("trip", "2027-01-04", "2027-01-08")]), now)).toBe("Tomorrow you have one thing on your calendar.");
+  });
+  test("a bare number in a name is no amount, and one that is paid is", () => {
+    const says = (t: string) => sumless({ k: "x", a: "work", t, steps: [] } as never).t === t;
+    expect(["Course 360", "Plan for room 214", "Shed for $900", "Pay 900 for the shed", "Put 900 bucks aside", "Shed, 4,200", "Shed, 900k"].map(says)).toEqual([true, true, false, false, false, false, false]);
   });
   test("with the lock open no project on Today shows an amount, in its name, its steps or what is next, and none of Money's is there", async () => {
     await act(async () => void (await unlock(async () => true)));

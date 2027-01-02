@@ -54,11 +54,14 @@ export { HELD };
 const TRADE = /\b(?:[Ss]hip cards?|PRs?|CI|pull requests?)\b/;
 export const plain = (words?: string | null): string | null => (words ?? "").split(/(?<=[.!?])\s+/).filter((s) => !TRADE.test(s)).join(" ").trim() || null;
 export const inWords = (words: string | null | undefined, none = "") => plain(words) ?? (words?.trim() ? "No plain words for it yet" : none);
-// A big project as Today has it: no amount of money, lock open or not.
+// A big project as Today has it: no amount of money, lock open or not. One bare number of three digits is a name's ("Course 360"),
+// unless a word for paying is there.
+const LONE = /(?<![\d,.])\d{3}(?![,.]?\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
+const priced = (s?: string | null) => quotes(s && !PAYING.test(s) ? s.replace(LONE, " ") : s);
 export const sumless = (t: One): One => {
-  const less = (s: string) => (quotes(s) ? SHORT : s);
-  const name = quotes(t.t) ? NO_NAME[t.a] : t.t;
-  return { ...t, t: name, choice: t.choice && { ...t.choice, q: quotes(t.choice.q) ? name : t.choice.q }, next: t.next && less(t.next), whom: quotes(t.whom) ? undefined : t.whom, steps: t.steps?.map((s) => ({ ...s, t: less(s.t) })) };
+  const less = (s: string) => (priced(s) ? SHORT : s);
+  const name = priced(t.t) ? NO_NAME[t.a] : t.t;
+  return { ...t, t: name, choice: t.choice && { ...t.choice, q: priced(t.choice.q) ? name : t.choice.q }, next: t.next && less(t.next), whom: priced(t.whom) ? undefined : t.whom, steps: t.steps?.map((s) => ({ ...s, t: less(s.t) })) };
 };
 export function told(i: Words, open: boolean): { title: string; status: string | null; waits: string | null; held: boolean } {
   if (open || !isHeld(i)) return { title: i.title, status: plain(i.status), waits: inWords(i.waits) || null, held: false };
