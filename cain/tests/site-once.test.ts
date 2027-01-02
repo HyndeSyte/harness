@@ -12,7 +12,7 @@ import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { boxBytes, makeBoxPair, messageBytes, rawOf, sealMessage } from "../rootfs/opt/cain/surface/shared/talk";
 import { clearAlarm, NOTICE, raiseAlarm } from "../rootfs/opt/cain/capfiles";
 import { appendSynced, writeAll } from "../rootfs/opt/cain/link/auth";
-import { ENROLL_PREFIX, NOT_YET_TAP } from "../rootfs/opt/cain/link/core";
+import { ENROLL_PREFIX, NOT_YET_TAP, sitePressed } from "../rootfs/opt/cain/link/core";
 import { LOST_HELD, LOST_HIM, revOf, SITE_WHYS, SiteAnswers, SiteStore, TALK_TRIES_MAX, Unread, writeSecret } from "../rootfs/opt/cain/link/site";
 import { DM, MIN, PR, rig, SHA1 } from "./link-rig";
 
@@ -37,13 +37,13 @@ async function make(press?: (b: any) => Promise<any>) {
   // Home stopped: from there nothing of it is written, sent or said, the link's own file included, till the next start (begin).
   const gone = () => { if (h.cut !== null) throw new Error("home has stopped"); };
   const r = rig({ extra: { siteEnroll: (...a: [string, boolean, string | undefined, string]) => hold.site.enrollAnswer(...a), siteForget: (id: string) => hold.site.forgetAnswer(id), siteSettled: (x: any) => hold.site.settled(x),
-    talkSent: (n: any) => hold.site.captured(n), siteSaid: (id: string) => hold.site.saidOnSite(id), siteRetryMs: 1, ...(press ? { press } : {}) } });
+    talkSent: (n: any) => hold.site.captured(n), siteSaid: (id: string) => hold.site.saidOnSite(id), siteRetryMs: 1, siteHoldMs: 1, ...(press ? { press } : {}) } });
   const dir = mkdtempSync(join(tmpdir(), "cain-once-")), talkIn = join(dir, "site-talk", "in");
   made.push(dir);
   const store = new SiteStore(dir, () => {});
   const w = { entries: [] as any[], seq: 0, down: false, noAck: false };
-  // `stop`: the write home stops right after; `cut`: all there was then, outside home and on its disk (all).
-  const h = { n: 0, stop: -1, cut: null as string | null, fails: (_n: number, _file: string, _what?: any): boolean => false, logs: [] as string[], alarms: [] as string[], kinds: [] as string[], over: [] as string[], up: new Set<string>(),
+  // `stop`: the write home stops right after, `before`: or right before; `strong`: his answers carry his passkey; `cut`: all there was then, outside home and on its disk (all).
+  const h = { n: 0, stop: -1, before: -1, strong: false, cut: null as string | null, fails: (_n: number, _file: string, _what?: any): boolean => false, logs: [] as string[], alarms: [] as string[], kinds: [] as string[], over: [] as string[], up: new Set<string>(), lost: false,
     say: null as null | { alarm: (c: string, kind: string) => void; clear: (kind: string) => void },
     done: [] as string[],                   // the files written
     words: new Map<string, string[]>() };   // words: every end his site was ever told, by nonce
@@ -54,7 +54,9 @@ async function make(press?: (b: any) => Promise<any>) {
   const disk = (file: string, what: unknown, put: () => void) => {
     gone();
     const n = h.n++;
-    if (h.fails(n, file, what)) throw enospc();
+    const bad = h.fails(n, file, what);
+    if (n === h.before) { h.cut = all(); gone(); }
+    if (bad) throw enospc();
     put();
     h.done.push(file);
     if (n === h.stop) { h.cut = all(); gone(); }
@@ -75,13 +77,14 @@ async function make(press?: (b: any) => Promise<any>) {
     }
   });
   store.talk.save = (s) => disk("talk", s, () => writeFileSync(store.talk.path, JSON.stringify(s)));
-  const begin = () => { if (h.cut !== null) expect(all()).toBe(h.cut); h.cut = null; h.stop = -1; return start(); };
-  const start = () => (hold.site = new SiteAnswers({
+  const begin = () => { if (h.cut !== null) expect(all()).toBe(h.cut); h.cut = null; h.stop = h.before = -1; return start(); };
+  const start = () => {
+    const site: any = hold.site = new SiteAnswers({
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e),
       siteSent: (...a) => r.link.siteSent(...a), siteWords: (id) => r.link.siteWords(id),
       // Slow: it is given up on here, and gets there in a while (r.release).
       siteTalk: (text, n) => { const p = r.link.siteTalk(text, n); if (!r.gate.posts) return p; p.catch(() => {}); return Promise.reject(new Error("The operation timed out.")); } },
-    load: () => r.state(), store, now: () => r.t.now, log: (l) => { h.logs.push(l); }, talkIn,
+    load: () => r.state(), lost: () => h.lost, store, now: () => r.t.now, log: (l) => { h.logs.push(l); }, talkIn,
     folder: (d) => disk("drop", null, () => mkdirSync(d, { recursive: true })),
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }),
     alarm: (c, kind) => { gone(); h.alarms.push(c); h.kinds.push(kind ?? "site-answers"); h.up.add(kind ?? "site-answers"); h.say?.alarm(c, kind ?? "site-answers"); }, clearAlarm: (kind) => { gone(); h.over.push(kind ?? "site-answers"); h.up.delete(kind ?? "site-answers"); h.say?.clear(kind ?? "site-answers"); }, relay: () => {},
@@ -95,7 +98,11 @@ async function make(press?: (b: any) => Promise<any>) {
       w.entries = w.entries.filter((e) => e.seq > through);
       return Response.json({ ok: true });
     }) as any,
-  }));
+    });
+    const one = site.one.bind(site);
+    site.one = (a: Answer, strong: boolean) => one(a, strong || h.strong);
+    return hold.site;
+  };
   begin();
   store.markLive(r.t.now); store.markTalkLive(r.t.now);
   await hold.site.talkRefresh();
@@ -312,6 +319,144 @@ describe("each write failing in turn: one end each, his site and home agree, one
     }
     expect(bad).toEqual([]);
   }, 300_000);
+});
+
+// Every kind of card he can answer on his site, and every way a Ship of his can end. `arm` is what goes wrong meanwhile, over
+// once home starts again or its first poll is done; `app` is what a specialist's App says of each press, or that it says it later.
+interface Walk { card: "ask" | "ship" | "calendar"; label?: string; arm?: (t: T) => void; app?: "ok" | "stale" | "later ok" | "later stale" | "never" }
+// He taps Stop just as Discord has answered this to home, once.
+const stopAt = (is: (method: string, path: string) => boolean) => (t: T) => {
+  let done = false;
+  t.r.spy.onAnswer = async (method: string, path: string) => {
+    if (done || !is(method, path)) return;
+    done = true;
+    Object.assign(t.r.stop, { stopped: true, at: t.r.t.now + 1 });
+    void (t.r.link as any).cancelLandings().catch(() => {});   // its own edit of the card waits for this one
+    await Bun.sleep(1);
+  };
+};
+const WALK: Record<string, Walk> = {
+  "a question, Yes": { card: "ask" }, "a question, Not now": { card: "ask", label: "Not now" },
+  "a Ship": { card: "ship", label: "Ship" }, "a Ship card, Not now": { card: "ship", label: "Not now" },
+  "a Ship whose card can't be edited": { card: "ship", label: "Ship", arm: (t) => t.r.failing.add("PATCH") },
+  "a Ship whose line doesn't go": { card: "ship", label: "Ship", arm: (t) => t.r.failing.add("POST /channels") },
+  "a Ship whose line doesn't go, nor the card back": { card: "ship", label: "Ship", arm: (t) => { t.r.failing.add("POST /channels"); t.r.spy.onAnswer = (m: string) => { if (m === "PATCH") t.r.failing.add("PATCH"); }; } },
+  "a Ship, and Stop while its card is edited": { card: "ship", label: "Ship", arm: stopAt((m) => m === "PATCH") },
+  "a Ship, and Stop while his line goes": { card: "ship", label: "Ship", arm: stopAt((m, p) => m === "POST" && p.startsWith("/channels")) },
+  "a Ship that main won't take": { card: "ship", label: "Ship", arm: (t) => { t.r.github.answers.push({ ok: false, why: "a check is red", again: false }); } },
+  "a specialist's card, taken": { card: "calendar", app: "ok" }, "a specialist's card, not taken": { card: "calendar", app: "stale" },
+  "a specialist's card, taken, said later": { card: "calendar", app: "later ok" }, "a specialist's card, not taken, said later": { card: "calendar", app: "later stale" },
+  "a specialist's card, never said": { card: "calendar", app: "never" },
+};
+// `at`: the save it stops at, right before it, right after it, or after it with home's list of what is on its way damaged.
+async function walked(k: Walk, at = -1, how: "before" | "after" | "damaged" = "after") {
+  const did: any[] = [], t = await make(async (b) => { did.push(b); if (!["ok", "stale"].includes(k.app!)) throw new Error("timed out"); return { status: 200, body: { status: "ok", press: k.app } }; });
+  const d = await device(), card = await t[k.card](), choice = k.label === "Not now" ? 1 : 0, a = t.ans(d, card, { choice, label: k.label ?? "Yes" });
+  t.h.strong = true; t.pin(d);
+  t.push(await t.plain(d, a));
+  k.arm?.(t);
+  const round = async (ms: number) => { await t.round(ms); await t.r.link.whenLanded(); if (t.h.cut === null) await t.r.link.sweep().catch(() => {}); await t.r.link.whenLanded(); };
+  t.h.n = 0; t.h[how === "before" ? "before" : "stop"] = at;
+  for (const ms of [0, 1000]) if (t.h.cut === null) await round(ms);
+  const saves = t.h.n;
+  if (at >= 0 && t.h.cut === null) throw new Error("it never came to that save");
+  t.r.failing.clear(); t.r.spy.onAnswer = null;
+  if (t.h.cut !== null) t.begin();
+  if (how === "damaged") writeFileSync(t.store.statePath, "{cut");
+  for (const ms of [1000, 1000]) await round(ms);
+  if (k.app?.startsWith("later") && did.length) await t.r.link.followup(`site:${did[0].id}`, "", k.app.slice(6) as any);
+  for (const ms of [31_000, 6 * MIN, 65 * MIN]) await round(ms);
+  return { t, did, saves, card, n: a.nonce };
+}
+// What happened, and with it what he reads on his site and in Discord, and what Cain was told. A Ship of his went in once he
+// was told of it in Discord, whatever came of it then; the card and Cain have that.
+const agreed = ({ t, did, card, n }: Awaited<ReturnType<typeof walked>>, k: Walk, hurt: boolean) => {
+  const m = t.r.state().messages[card] as any, words = t.h.words.get(n) ?? [], word = words.at(-1), why = t.word(n)?.why, main = t.r.github.main.includes(SHA1);
+  const shown = String(t.r.msg(card).content).split("\n").pop()!, open = t.r.ids(card).length > 0, cain = t.r.relayed.filter((x: string) => x.includes(card) && /from his site/.test(x));
+  const went = k.card === "calendar" ? did.length > 0 && !k.app!.endsWith("stale") : k.label === "Ship" ? t.r.github.landings.length > 0 : m.outcome === "answered";
+  // With its list damaged home may not know that there was one: then he is told to look.
+  if (!words.length && hurt && t.h.kinds.includes("site-kept")) return;
+  // A specialist's card that was pressed, without its App's word in the record: only the App knows.
+  const unsure = k.card === "calendar" ? sitePressed(t.r.state()).some((p) => !p.said) : hurt && word === UNSURE;
+  expect([words.filter((w) => w !== UNSURE).length, word, did.length <= 1]).toEqual([unsure ? 0 : 1, unsure ? UNSURE : went ? "applied" : "refused", true]);
+  if (k.app === undefined) expect(words).not.toContain(hurt ? "" : UNSURE);
+  if (k.card === "calendar") return;
+  const not = m.outcome === "answered" && k.label === "Ship" && !main;
+  expect([shown, open, cain.map((x: string, i: number) => (main ? x.includes("The link landed it") : not ? x.includes("The link didn't land it") : !x.includes("land")) && (!i || x.startsWith("(This may be a repeat.) ")))]).toEqual(
+    m.outcome !== "answered" ? [expect.not.stringMatching(/^(Answered|Shipp|Not shipped|You )/), true, []]
+      : [expect.stringMatching(main ? /^Shipped/ : not ? /^(Not shipped|You tapped Ship, but Stop came before it landed)/ : new RegExp(`^(Answered on your site|You answered): ${k.label ?? "Yes"}$`)), false, cain.length === 2 ? [true, true] : [true]]);
+  if (word === "refused" && not) expect([why, shown]).toEqual([SITE_WHYS.no, expect.stringContaining(m.sitePress.said.why === "his Stop came first" ? "Stop came before" : m.sitePress.said.why)]);
+};
+describe("a stop before or after every save between his press and its last word, then the sweep: what happened, his site, the card and Cain agree", () => {
+  for (const [name, k] of Object.entries(WALK)) test(name, async () => {
+    const clean = await walked(k), bad: string[] = [];
+    agreed(clean, k, false);
+    expect(clean.saves).toBeGreaterThan(5);
+    for (let i = 0; i < clean.saves; i++) for (const how of ["before", "after", "damaged"] as const) {
+      try { const r = await walked(k, i, how); agreed(r, k, how === "damaged"); expect([r.t.w.entries.length, sitePressed(r.t.r.state()).filter((p) => !p.said && k.card !== "calendar").length]).toEqual([0, 0]); }
+      catch (e) { bad.push(`${how} save ${i}: ${String((e as Error).message).replace(/\s+/g, " ").slice(0, 400)}`); }
+    }
+    expect(bad).toEqual([]);
+  }, 120_000);
+});
+
+describe("a press that has no word on his site yet", () => {
+  // One question answered, its word not on his site's list any more; `state` is what home's own file then holds.
+  const unsaid = async (state: (s: any, n: string) => unknown, others = 0, after = false) => {
+    const t = await make(), d = await device(), card = await t.ask(), a = t.ans(d, card);
+    t.pin(d); t.push(await t.plain(d, a));
+    await t.round();
+    expect(t.h.words.get(a.nonce)).toEqual(["applied"]);
+    t.h.words.clear();
+    const st = t.store.state() as any, list = Array.from({ length: others }, (_, i) => ({ nonce: nonce(), state: "applied", why: null, i }));
+    delete st.says;                                                  // it was on the list, so nothing of it is kept
+    for (const x of list) st.nonces[x.nonce] = t.r.t.now + (after ? -1000 : 1000) * (x.i + 1);
+    t.store.saveSite({ ...t.store.site(), answers: list.map(({ i, ...x }) => x).sort((x, y) => st.nonces[y.nonce] - st.nonces[x.nonce]) as any });
+    t.h.words.clear();
+    writeFileSync(t.store.statePath, JSON.stringify(state(st, a.nonce)));
+    t.begin();
+    for (const ms of [1000, 1000, 3 * MIN]) await t.round(ms);
+    return { words: t.h.words.get(a.nonce), warned: t.h.kinds.includes("site-kept"), t };
+  };
+  test("its nonce is spent, and home's list of what is on its way is missing, empty or not one: its word goes up, and a list that isn't one is warned of", async () => {
+    for (const [what, state, warned] of [["missing", ({ pressing, ...s }: any) => s, false], ["empty", (s: any) => ({ ...s, pressing: {} }), false], ["null", (s: any) => ({ ...s, pressing: null }), true],
+      ["a list", (s: any) => ({ ...s, pressing: [] }), true], ["a word", (s: any) => ({ ...s, pressing: "x" }), true], ["of words", (s: any, n: string) => ({ ...s, pressing: { [n]: "x" } }), true],
+      ["of nothing", (s: any, n: string) => ({ ...s, pressing: { [n]: null } }), true]] as [string, (s: any, n: string) => unknown, boolean][]) {
+      const r = await unsaid(state);
+      expect([what, r.words, r.warned]).toEqual([what, ["applied"], warned]);
+    }
+  });
+  test("one that left his site's list as the oldest of it isn't said again; one pressed after the oldest there is", async () => {
+    expect((await unsaid((s) => s, 50)).words).toBeUndefined();
+    expect((await unsaid((s) => s, 50, true)).words).toEqual(["applied"]);
+    expect((await unsaid((s) => s, 49)).words).toEqual(["applied"]);
+  });
+  test("it went in, home stopped, and then the list of his devices was lost: the word is how it went, and the other answer sent with it, never pressed, ends apart", async () => {
+    for (const forgot of [false, true]) {
+      const t = await make(), d = await device(), cards = [await t.ask(), await t.ship()], answers = cards.map((c) => t.ans(d, c)), batch = { v: 1, purpose: "heycain-answers", device: d.id, answers } as any;
+      t.pin(d); t.push({ kind: "batch", batch, sig: await signWithDevice(d.key, bytesOf(batch)) });
+      t.h.fails = (i, file, what) => { if (file === "link" && what.messages[cards[0]].outcome) t.h.stop = i; return false; };
+      await t.round();
+      expect([answered(t, cards[0]), t.h.cut !== null]).toEqual([true, true]);
+      t.h.fails = () => false; t.begin();
+      if (forgot) { const s = t.store.state(); delete s.pressing; writeFileSync(t.store.statePath, JSON.stringify(s)); }
+      t.pin(d, { last_used: t.r.t.now - DEVICE_LAPSE_MS - 1000 }); writeFileSync(t.store.devicesPath, JSON.stringify(t.store.devices().slice(-1)));
+      for (const ms of [1000, 1000, 3 * MIN]) await t.round(ms);
+      expect([answers.map((a) => t.h.words.get(a.nonce)), cards.map((c) => answered(t, c)), t.store.state().pressing ?? {}, t.w.entries.length]).toEqual([[["applied"], ["expired"]], [true, false], {}, 0]);
+    }
+  });
+  test("home stopped just before it: it did not go in; where the record of presses was lost meanwhile, or may be, that can't be told", async () => {
+    for (const lost of [false, true]) {
+      const t = await make(), d = await device(), card = await t.ask(), a = t.ans(d, card);
+      t.pin(d); t.push(await t.plain(d, a));
+      t.h.fails = (i, file, what) => { if (file === "link" && what.messages[card].outcome) t.h.before = i; return false; };
+      await t.round();
+      t.h.fails = () => false; t.h.lost = lost; t.begin();
+      expect([sitePressed(t.r.state()), Object.keys(t.store.state().pressing ?? {})]).toEqual([[], [a.nonce]]);
+      for (const ms of [1000, 3 * MIN]) await t.round(ms);
+      expect([t.h.words.get(a.nonce), t.word(a.nonce)?.why]).toEqual(lost ? [[UNSURE], SITE_WHYS.unsure] : [["refused"], SITE_WHYS.no]);
+    }
+  });
 });
 
 // Whether it has begun to take effect: the link marked the card, Discord took the message, or the device is in the list.
