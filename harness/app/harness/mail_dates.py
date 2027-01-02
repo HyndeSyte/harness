@@ -1912,7 +1912,10 @@ class MailDates:
         return True
 
     def _own_since(self, address: str, old, etag: str) -> bool:
-        """Whether the App's own change is what followed that version, its answer lost: _real_appointments reads it first."""
+        """Whether the App's own change is what followed that version, its answer lost: _real_appointments reads it first.
+        Read already and found his: no."""
+        if old["busy"] == HIS:
+            return False
         _, e = self.google.look(address, old["event_id"])
         return (((e or {}).get("extendedProperties") or {}).get("private") or {}).get(REAL_MARK) == etag
 
