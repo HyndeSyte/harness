@@ -5,7 +5,8 @@ import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { Step } from "../../../shared/life";
 import { day, type Look, useLook } from "../look";
-import { bigOnes, movedLine, nextSay, type One, placeSay, stepNote, stepSay, turnLine, turnOf } from "../life";
+import { saysSame } from "../../../shared/life";
+import { bigOnes, movedLine, nextSay, type One, placeSay, SHORT, stepNote, stepSay, turnLine, turnOf } from "../life";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { Say } from "./Say";
@@ -41,9 +42,11 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
   const half = two ? Math.ceil(big.length / 2) : big.length;
   const one = (t: One, i: number) => {
     const next = nextSay(t, today);
+    // His own part, when nothing else here says it.
+    const mine = t.mine && !t.choice && !saysSame(t.mine, next?.replace("Next: ", "")) ? (t.mine === SHORT ? SHORT : `Your part: ${t.mine}`) : null;
     const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
-      <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
+      <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), mine, next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
         <View style={styles.name}>
           <Say as="ask" style={styles.title}>
             {as?.name ?? t.t}
@@ -65,16 +68,7 @@ export function BigOnes({ things, today, two, onThing, as }: { things: readonly 
             {as.under}
           </Say>
         ) : null}
-        {next ? (
-          <Say as="quiet" color={look.mute}>
-            {next}
-          </Say>
-        ) : null}
-        {moved ? (
-          <Say as="quiet" color={look.mute}>
-            {moved}
-          </Say>
-        ) : null}
+        {[mine, next, moved].map((l, n) => (l ? <Say key={n} as="quiet" color={look.mute}>{l}</Say> : null))}
       </Press>
     );
   };

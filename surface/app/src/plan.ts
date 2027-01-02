@@ -147,13 +147,13 @@ export function placesOn(d: Day, busy: readonly Busy[], need: number, old: boole
   });
 }
 // What Plan may ask of the jobs it doesn't show, the locked ones and Health's, locked or open: never what or when one is, nor
-// whose. Of Health's only touches answers, so nothing tells that there is one with no hours.
+// whose. Health's are left out, shut and open: that they aren't counted is in the words of every clear place, always.
 export interface Locked {
   touches: (day: string, from: number, to: number) => boolean; // whether one falls in from..to of that day
   loose: number; // the same number shut and open
 }
 export function lockedOf(duties: readonly Duty[], tz: string, open: boolean): Locked {
-  const its = duties.filter((d) => d.a === "health" || (!open && hiddenDuty(d) !== d));
+  const its = duties.filter((d) => d.a !== "health" && !open && hiddenDuty(d) !== d);
   // With a day and no hours it is all of that day.
   const held = its.map((j) => (isLoose(j) && j.day ? { ...j, hours: [{ from: "00:00", to: "24:00" }] } : j));
   return { touches: (day, from, to) => near(held, day, tz).some((b) => b.from < to && b.to > from), loose: looseJobs(duties) };
@@ -182,21 +182,22 @@ const isRead = ({ read, list }: Day) => read.me && read.family && read.work && !
 const Cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const count = (n: number, one: string, many = `${one}s`) => `${word(n)} ${n === 1 ? one : many}`;
 const noHoursYet = (n: number) => `${count(n, "regular job")} ${n === 1 ? "has" : "have"} no hours`;
-// What the places may be missing. A place is good or sure only with none of it; else it looks free, and the headline says why.
+// Never called free: what is under Health isn't counted, and this is said whether or not there is any.
+export const CLEAR = "clear of everything outside Health";
+// What the places may be missing. A place is clear only with none of it; else it looks clear, and the headline says why.
 export interface Doubt {
   loose: number | null; // how many regular jobs have no hours; null: his list isn't here
   old: boolean; // the list is an old copy
   more: number; // how much of the list was left out
-  shut: boolean; // what is under Health is locked
   late: boolean; // the calendars are one
   zone: boolean; // the list and the calendars are on two clocks
 }
-export const doubtOf = (list: (Pick<Life, "made" | "more" | "tz"> & { duties: readonly Job[] }) | null, days: Pick<DaysAhead, "made" | "tz">, shut: boolean, now: Date, locked: Locked | null = null): Doubt => {
-  return { loose: list && (locked?.loose ?? looseJobs(list.duties)), old: !!list && late(list, now), more: list?.more ?? 0, shut, late: late(days, now), zone: !!list && list.tz !== days.tz };
+export const doubtOf = (list: (Pick<Life, "made" | "more" | "tz"> & { duties: readonly Job[] }) | null, days: Pick<DaysAhead, "made" | "tz">, now: Date, locked: Locked | null = null): Doubt => {
+  return { loose: list && (locked?.loose ?? looseJobs(list.duties)), old: !!list && late(list, now), more: list?.more ?? 0, late: late(days, now), zone: !!list && list.tz !== days.tz };
 };
-export const isFirm = (d: Doubt) => d.loose === 0 && !d.old && !d.more && !d.shut && !d.late && !d.zone;
-const unknown = ({ loose, old, more, shut, late: stale, zone }: Doubt) =>
-  loose === null ? "your regular jobs aren't known yet" : old ? "your list here is an old copy" : zone ? "your list and your calendar are in two time zones" : loose ? `${noHoursYet(loose)} yet` : more ? "part of your list isn't here" : stale ? "this copy of your calendar is old" : shut ? "Health is locked" : "";
+export const isFirm = (d: Doubt) => d.loose === 0 && !d.old && !d.more && !d.late && !d.zone;
+const unknown = ({ loose, old, more, late: stale, zone }: Doubt) =>
+  loose === null ? "your regular jobs aren't known yet" : old ? "your list here is an old copy" : zone ? "your list and your calendar are in two time zones" : loose ? `${noHoursYet(loose)} yet` : more ? "part of your list isn't here" : stale ? "this copy of your calendar is old" : "";
 export function placesHead(week: readonly PlanDay[], need: number, doubt: Doubt): { finding: string; sub: string } {
   const slots = week.flatMap((d) => d.slots);
   const sure = slots.filter((s) => !s.why).length;
@@ -206,9 +207,7 @@ export function placesHead(week: readonly PlanDay[], need: number, doubt: Doubt)
   return {
     finding: !sure
       ? `No sure place for ${span} this week`
-      : isFirm(doubt)
-        ? `${Cap(count(sure, "good place"))} for ${span} this week`
-        : `${Cap(count(sure, "place"))} ${sure === 1 ? "looks" : "look"} free for ${span}${not ? `, but ${not}` : " this week"}`,
+      : `${Cap(count(sure, "place"))} for ${span} ${isFirm(doubt) ? (sure === 1 ? "is" : "are") : sure === 1 ? "looks" : "look"} ${CLEAR}${not && `, but ${not}`}`,
     sub: [not && !sure && `${Cap(not)}.`, may
       ? `${Cap(word(may))} ${sure ? "more might" : "might"} work.`
       : sure

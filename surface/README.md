@@ -1051,7 +1051,7 @@ counts for as many as it stands for, so the count at the top is the same shut an
 the one button that opens them. "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
 and none is over a day old; otherwise the page names the ones that weren't. A copy of the calendar over a day old says nothing about today. An
 empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
-and every event's name, since a name may be a doctor's. Tomorrow's events are read as a count.
+and every event's name, since a name may be a doctor's. No amount of money is on the page, in an event's name either (`noSum`). Tomorrow's events are read as a count.
 "Coming up" is the next five events, his and Family's (`aheadOf`).
 Up to three big projects with his move or a day within two weeks have Load's steps, no amounts (`sumless`) and none of Money's. Nothing is drawn twice. The page that was here is now what Cain is doing, at `/cain`.
 
@@ -1119,7 +1119,7 @@ goes by the mark alone. No code reads his words to look for an amount.
   who has it. **No mark**: only its part of life ("Something for the house"), its days and who has it. The row says no more
   than that. Each page with such a row says once, over one button, that some of it is locked, counting only the rows in view
   where it counts (one row for five questions is one), and a tap on the row opens the thing and, while it is shut, asks for Face ID. A regular job is seen only with the mark `all`:
-  while it is shut a yearly one has no name and no day, and on Plan its hours are never drawn. A place those hours touch only might work: it keeps the reason it had, or says "Something may be in the way"; the others stay as good as they are.
+  while it is shut a yearly one has no name and no day, and on Plan its hours are never drawn. A place those hours touch only might work: it keeps the reason it had, or says "Something may be in the way"; the others stay as good as they are. Health's jobs are left out of this (Plan, below).
   One with a day and no hours may be in the way on that day alone.
   The lock hides what is drawn and said. The list it came from stays in the app's memory, on his own device, until the app is closed.
 - **A choice's last safe day** is one of those days, so what is short still comes up in time. It passes only as a checked date
@@ -1130,7 +1130,7 @@ goes by the mark alone. No code reads his words to look for an amount.
   the day alone, with no "Decide by".
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
-  sheet, which has the rest. Load's big projects, and Today's but for amounts, are drawn whole there; while it is shut the locked line stands where
+  sheet, which has the rest. Load's big projects, and Today's but for amounts, are drawn whole there; while it is shut Load alone has a locked line where
   one is missing, and all that is known of it is that it has steps. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
 - **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
 
@@ -1191,9 +1191,8 @@ back on a day, then the rest by part. Health's are left out of the list of all a
   page's own numbers is on its row. A second press within 300 ms is the same one. A locked row is its name and its day, never that there is something to decide by it.
 - With a calendar unread, or an old copy, no week is said to be all there is: "but some may be missing".
 - **Health** is one row that leads to its own page, always there, whatever it holds. Nothing here says it has a day, a count or a
-  regular job, locked or open: none is listed, counted or said to be due. A place one touches only might work, with the
-  same "Something may be in the way" in both, which doesn't say whose it is. One line under the picture, the same locked and open and whether or not
-  there are any, says that they are never listed here and are on its own page. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but
+  regular job, locked or open: none is listed, counted, said to be due or marked as in the way. So no place is ever called free: each good one is
+  "clear of everything outside Health" (`CLEAR`), the same words locked and open and whether or not there are any. A thing not marked `all` is short, as on Load. An event shows as his calendar names it, but
   one with a Health thing's name anywhere in its title is only "Something private" there, and so is a drive to it. While his
   list isn't there (still opening, missing or failed) nothing says which those are, so no title shows: each is "Something of yours",
   "Something on Family", "A drive" or "A school run", with its hours. A tap opens the event whole.

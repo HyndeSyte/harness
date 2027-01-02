@@ -469,6 +469,15 @@ describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
     fireEvent.click(screen.getAllByText("Roof")[0]);
     expect(mockPush).toHaveBeenLastCalledWith("/needs-you");
   });
+  test("three are drawn large at most, those that need him counted in, and his own part of one is said", async () => {
+    await act(async () => void (await unlock(async () => true)));
+    put([..."abcd".split("").map((k) => shed(k, { when: "now", danger: true })), shed("e")]);
+    expect([screen.getAllByTestId("bar").length, has("need-thing-d"), has("big-e")]).toEqual([3, true, false]);
+    const part = (over: object) => (put([shed("a", { when: "now", mine: "Ring the mill", next: "Sign the plan", ...over })]), row("a"));
+    expect(part({})).toMatch(/Your part: Ring the mill.*Next: Sign the plan/);
+    expect(part({ mine: "Ring for $450" })).not.toMatch(/450/);
+    for (const over of [{ mine: "sign the plan." }, { choice: { q: "Which wood?", opts: [{ t: "Oak" }, { t: "Ash" }], pick: 0 } }]) expect(part(over)).not.toMatch(/Your part/);
+  });
   test("with the lock open no project on Today shows an amount, in its name, its steps or what is next, and none of Money's is there", async () => {
     await act(async () => void (await unlock(async () => true)));
     put([

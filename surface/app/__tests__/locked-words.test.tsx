@@ -96,8 +96,7 @@ const bad = (said: [string, string][], no: RegExp[]) => said.filter(([, s]) => n
 
 test.each(AREAS)("a locked job of %s has no day and no hours on any page", (areas) => {
   const said = fresh({ duties: areas.flatMap((a) => secrets(a).duties) });
-  // That Health is locked is said whatever is under it.
-  const plan = said.filter(([p, s]) => p === "Plan" && !PLACE.test(s)).map(([p, s]): [string, string] => [p, s.replace("Health is locked", "")]);
+  const plan = said.filter(([p, s]) => p === "Plan" && !PLACE.test(s));
   expect(bad(said.filter(([p]) => p !== "Plan"), [/Zebra/, DAY, HOURS])).toEqual([]);
   expect(bad(plan, [/Zebra|Something (?!of yours|on |may be in the way)/, new RegExp(areas.join("|"), "i"), DAY, HOURS])).toEqual([]);
   if (areas.includes("health")) return;

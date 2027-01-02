@@ -89,7 +89,8 @@ export default function Today() {
     for (const t of mine) had.add(t.k);
     return mine;
   };
-  const tracks = fresh(told, big, 3 - big.filter((t) => told.has(t.k)).length);
+  const large = shown.flatMap((n) => big.find((t) => n.from === "thing" && t.k === n.ref) ?? []).slice(0, 3);
+  const tracks = fresh(told, big, 3 - large.length);
   const good = fresh(told, sky.empty && clean ? goodFor(clean, list, today) : []);
   const left = fresh(on, sky.day ? sky.day.list.filter((e) => (two || whole(e, sky.day!)) && !over(e, now)) : []);
 
@@ -104,7 +105,7 @@ export default function Today() {
       {/* The older list is read on Needs you, so a device set up here would open none of it. */}
       {board ? <AnswerBlock rows={rows} results={board.answers} now={now} gapBelow locked={locked > old.length} /> : null}
       {shown.map((n, i) => (
-        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={thingOf(n)} big={big.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === shown.length - 1 && !rest.length} />
+        <NeedRow key={n.id} need={n} row={n.from === "ask" ? plain.find((r) => askId(r) === n.ref) : undefined} results={board?.answers} now={now} open={open(n)} thing={thingOf(n)} big={large.find((t) => n.from === "thing" && t.k === n.ref)} today={today} last={i === shown.length - 1 && !rest.length} />
       ))}
       {rest.length ? <OpenRow name={all ? "Show fewer" : moreLine(rest, today)!} last onPress={() => setAll(!all)} testID="more" /> : null}
       {risky.length ? <Head testID="risks">Someone could get hurt</Head> : null}

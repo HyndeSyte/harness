@@ -10,7 +10,7 @@ import { aged, directions, entries, eventAway, eventDrive, eventWhen, isStreet, 
 import { useCalendar } from "../calendar-live";
 import { useBoard, useNow } from "../data";
 import { gotLine, textProblem, type Line } from "../conversation";
-import { isTold, useLock } from "../lock";
+import { inWords, isTold, useLock } from "../lock";
 import { movedLine, whenLine } from "../model";
 import type { Board, Item } from "../snapshot";
 import { TapOffer } from "./TapOffer";
@@ -132,10 +132,10 @@ export function ItemSheet({ item, board, now, onTalk }: { item: Item; board: Boa
       )}
       <View style={[styles.facts, elevate(theme, 2)]}>
         <Fact label="Where it stands" note={item.fresh ? null : "It has moved since this was written."}>
-          {item.status}
+          {inWords(item.status)}
         </Fact>
-        <Fact label="Waiting on">{item.waits ?? "Nothing right now"}</Fact>
-        <Fact label="Done when">{item.done}</Fact>
+        <Fact label="Waiting on">{inWords(item.waits, "Nothing right now")}</Fact>
+        <Fact label="Done when">{inWords(item.done)}</Fact>
       </View>
       <Press onPress={() => onTalk(item)} label="Talk to Cain about this" testID="sheet-talk" style={[styles.wide, { backgroundColor: theme.ink }]}>
         <View style={styles.btnRow}>

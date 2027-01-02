@@ -236,7 +236,7 @@ test("a big project with a cost: while shut nothing says there is one, and open 
   await show(<Load />, "/load");
   await open();
   expect(kept()).toEqual(["big-name-money-now", "big-none-home-now"]);
-  expect([text("big-none-home-now").includes(`Step 2 of 2Next: Pay ${NUM}`), has("locked-sums"), near(given(), HEALTH)]).toEqual([true, false, undefined]);
+  expect([text("big-none-home-now").replace(/Your part: Bring .*?(?=Next: )/, "|").includes(`Step 2 of 2|Next: Pay ${NUM}`), has("locked-sums"), near(given(), HEALTH)]).toEqual([true, false, undefined]);
   await show(<Today />, "/");
   expect(screen.getAllByTestId("bar")).toHaveLength(1);
   expect([given().includes("Step 2 of 2Due todayTap for the details"), given().includes(NUM), near(given(), HEALTH)]).toEqual([true, false, undefined]);

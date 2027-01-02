@@ -15,10 +15,9 @@ import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { dangerLine, firstFew, holder, hurtsIn, isAside, onDay, turnLine, type One } from "../life";
 import { useHealthNames, useLocked, useThings, type Things } from "../life-now";
-import { useLock } from "../lock";
 import { isHeld, isShut } from "../sums";
 import { useLook } from "../look";
-import { LENGTHS, busyOf, comesBack, doubtOf, guesses, isFirm, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
+import { CLEAR, LENGTHS, busyOf, comesBack, doubtOf, guesses, isFirm, lastDays, mayLine, misfits, noDayBack, placeLines, placesHead, planned, span, weekPlaces, weeksAhead, weeksHold, weeksSaid, type LastDay } from "../plan";
 import { useSheet } from "../sheet";
 import { NO_NAME } from "../sums";
 import { word, words } from "../time";
@@ -78,13 +77,12 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
   const all = entries(days);
   const held = busyOf(days, all);
   // Of what stands every week, what has hours takes them, and the rest is said. Health's are never in it, locked or
-  // open: a place one touches only says that something may be in the way.
-  const shut = useLock() !== "open";
+  // open, and the words of every clear place say so.
   const locked = useLocked();
   const jobs = useThings(true).live.body; // whole only while the lock is open, for their hours
   const duties = (jobs?.duties ?? []).filter((d) => d.a !== "health").map((d) => (d.shows === "all" ? d : { ...d, t: NO_NAME[d.a] }));
   const week = weekPlaces(days, all, held, need, live, now, duties, jobs?.tz, locked);
-  const doubt = doubtOf(jobs, days, shut, now, locked);
+  const doubt = doubtOf(jobs, days, now, locked);
   const firm = isFirm(doubt);
   const head = placesHead(week, need, doubt);
   const { sure, may } = placeLines(week);
@@ -109,7 +107,6 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         ))}
       </View>
       <WeekPlaces week={week} loose={!firm} width={wide} shown={shown} onDay={(d) => setShown(shown === d ? null : d)} />
-      {quiet("Health's regular jobs are never listed here. They are on its own page.", "unlisted")}
       {day ? (
         <View testID="day" style={[styles.card, { backgroundColor: look.soft }]}>
           <Say as="strong" role="heading" aria-level={3}>
@@ -120,7 +117,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
           ))}
           {day.busy.map((b, i) => (b.job ? quiet(`${b.job}, ${span(b)}`, undefined, i) : null))}
           {[day.day.blocked, workLine(day.day)].map((l) => (l ? quiet(l) : null))}
-          {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : firm ? "sure" : "looks free"}`))}
+          {day.slots.map((s) => quiet(`${span(s)}: ${s.why ? `might work. ${s.why}` : firm ? CLEAR : `looks ${CLEAR}`}`))}
           {day.slots.length ? null : quiet("No place that long is left.")}
         </View>
       ) : null}
@@ -128,7 +125,7 @@ function Whole({ days, own, now, mine, note, busy, refresh }: { days: DaysAhead;
         <Fold id="times" name="Exact times" open={open} flip={flip}>
           {sure.length ? (
             <View testID="sure" style={styles.why}>
-              <Say as="strong">{firm ? "Sure" : "Looks free"}</Say>
+              <Say as="strong">{`${firm ? "C" : "Looks c"}${CLEAR.slice(1)}`}</Say>
               {sure.map((l) => (
                 <Say key={l}>{l}</Say>
               ))}

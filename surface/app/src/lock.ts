@@ -52,7 +52,11 @@ export const isHeld = (i: Words) => isKept(i) || isMoney(i) || [i.title, i.statu
 export { HELD };
 // The board's own trade words are never shown: a sentence with one is left out.
 const TRADE = /\b(?:[Ss]hip cards?|PRs?|CI|pull requests?)\b/;
-export const plain = (words?: string | null): string | null => (words ?? "").split(/(?<=[.!?])\s+/).filter((s) => !TRADE.test(s)).join(" ").trim() || null;
+// When only some of it is left out, that is said.
+export const plain = (words?: string | null): string | null => {
+  const all = (words ?? "").trim().split(/(?<=[.!?])\s+/), kept = all.filter((s) => !TRADE.test(s)), said = kept.join(" ");
+  return said && kept.length < all.length ? `${said}${/[.!?]$/.test(said) ? "" : "."} Part of this has no plain words yet.` : said || null;
+};
 export const inWords = (words: string | null | undefined, none = "") => plain(words) ?? (words?.trim() ? "No plain words for it yet" : none);
 // A big project as Today has it: no amount of money, lock open or not. One bare number of three digits is a name's ("Course 360"),
 // unless a word for paying is there.
