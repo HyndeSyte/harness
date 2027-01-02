@@ -19,7 +19,9 @@
 // - A damaged file costs that one tap: a copy is set aside, the keeper is asked by the nonce, and when it knows nothing he
 //   is told that home can't tell. Never "not saved".
 // - It is filed only while its device is his. Once filed it is taken back only while the keeper hasn't claimed it
-//   (record/site.ts takenName): a claimed one is waited for, and its end stands and can be undone for UNDO_DAYS.
+//   (record/site.ts takenName): a claimed one is waited for, however long, and its end stands and can be undone for
+//   UNDO_DAYS. It is taken back by one move that either has it or doesn't, and what was moved stays to say so (back).
+// - One that never came into the keeper's queue (sent.filed) is not saved, and is said so: never that home can't tell.
 // - Nothing logged holds a word or an id of the thing: only the act's name and how it ended.
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
@@ -55,7 +57,9 @@ interface Kept {
   t?: Act;                                           // the tap itself, until it ends
   lost?: true;                                       // its file was damaged, and the keeper has still to be asked
   n: number;                                         // the try it is at
-  sent?: { id: string; body?: string };              // the request the keeper has, until its word is read
+  // The request, until the keeper's word on it is read. filed: saved before it is first put in the queue, so without it the
+  // keeper never had it from this file.
+  sent?: { id: string; body?: string; filed?: true };
   id?: string;                                       // the item, for what Cain is told
   did?: string;                                      // the request that landed: an undo names it
   end?: End;
@@ -75,6 +79,7 @@ export interface ActDeps {
   tell: (line: string) => void;                      // a line for Cain
   sent: () => void;                                  // the list goes to his site again
   log: (line: string) => void;
+  sync?: (dir: string) => void;                      // syncFolder
 }
 
 const isRaw = (v: unknown): v is Raw => !!v && typeof v === "object" && !Array.isArray(v);
@@ -95,23 +100,32 @@ const endOf = (o: Outcome): End => (o.state === "done" ? "applied" : o.state ===
 export class SiteActs {
   private begun: number;                             // when this run began
   private was: number | null | undefined;            // the keeper's last round at that moment
+  private blind: number | null = null;               // since when the list can't be read, in this run
   private told = new Set<string>();                  // the lines Cain has whose going isn't on disk yet
   since: number | null = null;                       // when the oldest tap with no end yet was taken up, as of the last round
+  private sync: (dir: string) => void;
+  private rooted = false;                            // acts/ is in its own folder for good, as of this run
   constructor(private d: ActDeps) {
-    this.begun = d.now();
-    this.was = this.alive();
-    // What a stop left half filed: the keeper never reads these, and their taps are filed again.
-    try { for (const n of readdirSync(d.queue)) if (/^\.site-[0-9a-f]{16}$/.test(n)) unlinkSync(join(d.queue, n)); } catch { /* the next start */ }
+    this.begun = d.now(); this.was = this.alive(); this.sync = d.sync ?? syncFolder;
+    // What a stop left half written, before its file took its place: nothing reads these, and their taps are in the queue still or are filed again.
+    for (const [dir, half] of [[join(d.dir, "acts"), /\.tmp$/], [d.queue, /^\.site-[0-9a-f]{16}$/]] as const)
+      try { for (const n of readdirSync(dir)) if (half.test(n)) rmSync(join(dir, n), { force: true }); } catch { /* none, or the next start */ }
   }
 
   // -- the files ---------------------------------------------------------------
   private path(nonce: string, end = "json") { return join(this.d.dir, "acts", `${nonce}.${end}`); }
+  // Where a request goes that is taken back from the keeper's queue, in one move: it is there, or the keeper can have it.
+  private back(nonce: string) { return join(this.d.queue, `.back-${nonce}`); }
   private there(path: string): boolean { try { lstatSync(path); return true; } catch (e) { if (missing(e)) return false; throw e; } }
   private save(nonce: string, k: Kept): Kept {
-    const dir = join(this.d.dir, "acts");
-    if (!this.there(dir)) { mkdirSync(dir, { recursive: true, mode: 0o700 }); syncFolder(this.d.dir); }
-    writeSynced(this.path(nonce), JSON.stringify(k));
+    this.root();
+    writeSynced(this.path(nonce), JSON.stringify(k), this.sync);
     return k;
+  }
+  private root(): void {
+    if (this.rooted) return;
+    mkdirSync(join(this.d.dir, "acts"), { recursive: true, mode: 0o700 }); this.sync(this.d.dir);
+    this.rooted = true;
   }
   private load(nonce: string): Kept | null {
     let text: string, f: unknown;
@@ -141,7 +155,7 @@ export class SiteActs {
   // Throws while home can't keep any tap: a small file is written here, read back, and gone again.
   writable(): void {
     const at = this.path("try", "txt"), text = "x".repeat(4096);
-    writeSynced(at, text);
+    writeSynced(at, text, this.sync);
     if (readFileSync(at, "utf8") !== text) throw new Error("what home writes doesn't read back");
     unlinkSync(at);
   }
@@ -151,6 +165,8 @@ export class SiteActs {
   // copies so far only came too late, so this one is judged.
   again(t: Act, m: string): boolean {
     const k = this.load(t.nonce);
+    // Its file may be there from a try whose sync failed: the queue moves past it only once it would outlast a power cut.
+    if (k) { this.root(); this.sync(join(this.d.dir, "acts")); }
     if (!k || (!k.end && !isOpen(k))) return !!k && Object.hasOwn(k.on, m);
     if (Object.hasOwn(k.on, m)) return true;
     const own = k.what && k.what !== digest(t) ? "not" : "";
@@ -185,7 +201,7 @@ export class SiteActs {
     for (const e of all) try {
       const [nonce, k] = e, due = k.due.filter((m) => !has.has(canonical({ nonce: m, ...wordOf(k, m) })));
       if (due.length < k.due.length) e[1] = this.save(nonce, { ...k, due });
-      else if (!isOpen(k) && !due.length && !k.tell && newest - k.at > UNDO_DAYS * 86_400_000) { rmSync(this.path(nonce, "bad"), { force: true }); unlinkSync(this.path(nonce)); }
+      else if (!isOpen(k) && !due.length && !k.tell && newest - k.at > UNDO_DAYS * 86_400_000) { for (const x of [this.path(nonce, "bad"), this.back(nonce)]) rmSync(x, { force: true }); unlinkSync(this.path(nonce)); }
     } catch (x) { failed ??= x; }                     // that one again next round; the others are done
     if (failed) throw failed;
   }
@@ -203,7 +219,7 @@ export class SiteActs {
         const [nonce, k] = e;
         if (isOpen(k) && k.k && busy.has(k.k)) continue;
         try {
-          const to = isOpen(k) ? await this.step(nonce, k, row) : k.end === "lost" ? this.late(nonce, k) : k;
+          const to = isOpen(k) ? await this.step(nonce, k, row) : k.end === "lost" && !k.tell ? this.late(nonce, k) : k;
           go ||= to.sent !== k.sent || to.n !== k.n || to.end !== k.end;
           if (to.end && to.end !== k.end) done.push({ end: to.end, device: k.t?.device, by: k.by });
           e[1] = this.pass(nonce, to);
@@ -257,7 +273,8 @@ export class SiteActs {
     const still = () => { const is = t ? row(t.device, k.by!) : "ok"; return is === "gone" ? "removed" as const : is; };
     if (!k.sent) {
       const m = t ? await this.make(t) : { end: "lost" as const }, is = still();
-      const end = is !== "ok" ? is : "end" in m ? m.end : "unread" in m && this.d.now() - k.at >= ACT_READ_MS ? "home" : null;
+      const over = "unread" in m && this.d.now() - this.blind! >= ACT_READ_MS || !("wait" in m) && this.d.now() - k.at >= ACT_KEEP_MS;
+      const end = is !== "ok" ? is : "end" in m ? m.end : over ? "home" : null;
       if (end) {
         const was = this.earlier(nonce, k.n);
         if (!was) return this.finish(nonce, k, end, end === "lost" ? `${lost}an item nobody knows: what home kept of it was damaged, and the record keeper knows nothing of it. Ask him what he tapped, look at it in state/life.json, and put it right.` : undefined);
@@ -267,7 +284,7 @@ export class SiteActs {
         k = this.save(nonce, { ...k, id: String(m.op.item), sent: { id, body: JSON.stringify({ id, from: SITE, kind: "change", summary: siteSummary(t!.act), ops: [m.op] }) } });
       } else return k;
     }
-    const is = still(), o = this.ask(k, is === "ok"), id = this.named(k);
+    const is = still(), o = this.ask(nonce, k, is === "ok"), id = this.named(k);
     if (!o) return k;
     if (o === "never" && t) return this.finish(nonce, k, is === "ok" ? "home" : is);
     if (o === "never" || o === "lost") return this.finish(nonce, k, "lost", `${lost}${id}: the record keeper's word on it is gone or can't be read. Look at ${id} in state/life.json, put it right, and tell him.`);
@@ -280,6 +297,7 @@ export class SiteActs {
     const was = t.act === "undo" ? this.load(t.undoes!) : null, at = new Date(this.d.now());
     if (was && isOpen(was)) return { wait: true };      // what it takes back has no end yet
     const text = this.d.read(), key = this.d.keep(), list = text !== null && key ? readLife(text, at).list : undefined;
+    this.blind = list ? null : this.blind ?? this.d.now();
     if (!list) return { unread: true };
     const raw = list.things.find((x) => isRaw(x) && keyOf(key!, String(x.id)) === t.k), shown = raw && asShown(raw, list.tz, at, t.k);
     if (!raw || !shown) return { end: "gone" };
@@ -322,36 +340,43 @@ export class SiteActs {
     if (!this.ran()) throw new Error("the record keeper hasn't run since home started");
     for (let n = ACT_TRIES; n >= from; n--) {
       const id = `site-${nonce}-${n}`, file = join(this.d.queue, `${id}.json`);
-      if (this.there(file) || this.there(takenName(file)) || this.word(id)) return { n, sent: { id } };
+      if (this.there(file) || this.there(takenName(file)) || this.word(id)) return { n, sent: { id, filed: true } };
     }
     return null;
   }
-  // The keeper's word on the request in k, filed first if it isn't there. Null: not yet. "never": its device gone or a day
-  // over, it was taken back unread. "lost": nobody can tell.
-  private ask(k: Kept, still: boolean): Outcome | "never" | "lost" | null {
-    const { id, body } = k.sent!, file = join(this.d.queue, `${id}.json`), said = this.said(id), late = this.d.now() - k.at >= ACT_KEEP_MS;
+  // The keeper's word on the request in k, filed first if it isn't there. Null: not yet, and one it has claimed is waited for
+  // however long. "never": its device gone or a day over, and the keeper didn't have it. "lost": nobody can tell.
+  private ask(nonce: string, k: Kept, still: boolean): Outcome | "never" | "lost" | null {
+    const { id, body, filed } = k.sent!, file = join(this.d.queue, `${id}.json`), back = this.back(nonce), said = this.said(id), late = this.d.now() - k.at >= ACT_KEEP_MS;
     if (said && said !== "unread") return said;
     // A word that can't be read is still a word: the keeper has decided, and asked again it writes that whole from its book.
-    if (still && !late) {
+    if (still && !late && !this.there(back)) {
       if (this.there(file) || this.there(takenName(file))) return null;
-      if (body) { this.file(file, body); return null; }
+      if (body) { this.file(nonce, k, file, body); return null; }
     }
     if (!this.ran()) return null;
     const o = this.word(id);
     if (o && o !== "unread") return o;
-    if (!o && (!still || late)) {
-      try { unlinkSync(file); const now = this.said(id); return now === "unread" ? null : now ?? "never"; } catch (e) { if (!missing(e)) throw e; }
-      if (!this.there(takenName(file))) { const now = this.word(id); return now === "unread" ? null : now ?? "lost"; }
+    if (this.there(takenName(file))) return null;
+    if (!o && (!still || late || this.there(back))) {
+      try { renameSync(file, back); } catch (e) { if (!missing(e)) throw e; }
+      const was = this.there(back);
+      if (was) this.sync(this.d.queue);               // for good, before its end is written
+      else if (this.there(takenName(file))) return null;
+      const now = was ? this.said(id) : this.word(id);
+      return now === "unread" ? null : now ?? (was || !filed ? "never" : "lost");
     }
     return late && this.d.now() - this.begun >= ACT_READ_MS ? "lost" : null;
   }
   // Under a name the keeper doesn't read, until it is whole. The first tap makes the folder (record/site.ts siteDir).
-  private file(file: string, body: string): void {
+  private file(nonce: string, k: Kept, file: string, body: string): void {
     mkdirSync(this.d.queue, { recursive: true, mode: 0o700 });
-    const tmp = join(this.d.queue, `.site-${randomBytes(8).toString("hex")}`), fd = openSync(tmp, "wx", 0o600);
+    const tmp = join(this.d.queue, `.site-${randomBytes(8).toString("hex")}`), fd = openSync(tmp, "wx", 0o600), { filed, ...sent } = k.sent!;
     try {
       try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
-      renameSync(tmp, file);
+      if (!filed) this.save(nonce, { ...k, sent: { ...sent, filed: true } });
+      try { renameSync(tmp, file); } catch (e) { if (!filed) this.save(nonce, { ...k, sent }); throw e; }
     } catch (e) { try { unlinkSync(tmp); } catch { /* what failed first is told */ } throw e; }
+    k.sent!.filed = true;
   }
 }
