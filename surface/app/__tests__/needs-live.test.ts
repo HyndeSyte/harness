@@ -3,6 +3,7 @@ import { gather, rowsLeft } from "../src/needs-live";
 import { toBoard } from "../src/snapshot";
 import { makeFixture } from "../src/dev/fixture";
 
+jest.mock("expo-router", () => ({ useIsFocused: () => true }));
 const TODAY = "2027-03-10", MADE = "2027-03-10T12:00:00Z";
 const made = makeFixture(new Date(MADE));
 const board = toBoard({ ...made, made_at: MADE, items: [{ ...made.items[0], id: "P7", move: "you" }], waiting: [] });

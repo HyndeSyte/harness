@@ -21,6 +21,7 @@ import { toBoard, type Board } from "../src/snapshot";
 import { hidden, isShut, risks } from "../src/sums";
 import { word, words } from "../src/time";
 
+jest.mock("expo-router", () => ({ useIsFocused: () => true }));
 const WORLDS = 3000, MADE = "2027-03-10T12:00:00Z";
 const HURT = "Someone could get hurt";
 // mulberry32: the same lists each time, so a failure can be looked at again by its number.

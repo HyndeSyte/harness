@@ -886,7 +886,7 @@ describe("on the pages", () => {
       act(shut);
       cleanup();
     }
-    render(wrap(null, acts(tap({ t: "Ring about the knee", a: "health" }))));
+    render(wrap(null, acts(tap({ k: life.things.find((t) => t.a === "health")!.k, t: "Ring about the knee", a: "health" }))));
     expect([given(), screen.queryByTestId("tap-bar")]).toEqual(["", null]);
     await open();
     expect(screen.getByTestId("tap-bar-line").textContent).toBe("Something private: Done.");
