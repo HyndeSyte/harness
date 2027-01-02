@@ -1018,6 +1018,6 @@ describe("what a failed write leaves", () => {
     expect([t.h.logs.filter((l) => l.includes("couldn't save how a waiting message went")).length, t.h.alarms.length > 0]).toEqual([4, true]);
     t.h.fails = () => false;
     await t.round(1000);
-    expect([t.store.state().stuck, envs.map((x) => t.word(x.message.nonce)?.why)]).toEqual([{}, ["Couldn't be delivered", "Couldn't be delivered"]] as any);
+    expect([t.store.state().stuck, envs.map((x) => t.word(x.message.nonce)?.why)]).toEqual([{}, ["Too late", "Too late"]] as any);          // neither was ever posted
   });
 });
