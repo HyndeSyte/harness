@@ -278,6 +278,16 @@ describe("what a failed write leaves", () => {
   const failing = (t: T, file: string, fail: () => boolean) => { t.h.fails = (_n, f) => f === file && fail(); };
   const refusedFirst = async (t: T) => { const d = await device(); t.pin(d); return t.push(await t.message(d, "Call the plumber.", t.r.t.now + 15 * MIN)); };
 
+  test("a copy whose line breaks or spaces Discord changed is still found, and not posted again", async () => {
+    const t = await make(), since = t.r.t.now, text = "a \r\n\r\n b", posts = () => t.r.calls.filter((c: any) => c.method === "POST" && String(c.path).endsWith("/messages")).length;
+    const his = await t.r.link.siteTalk(text, "n1");
+    await t.r.link.siteReply(text, his.id, "n2");
+    const n = posts();
+    expect(n).toBeGreaterThan(1);
+    for (const m of Object.values(t.r.posted) as any[]) m.content = "a\n\nb";
+    await t.r.link.siteReply(text, his.id, "n2");
+    expect([(await t.r.link.siteSent(text, "n1", since, () => false))?.id, posts()]).toEqual([his.id, n]);
+  });
   test("a refusal whose save failed: once it is on his site it is final, though home's clock catches up", async () => {
     const t = await make(), m = await refusedFirst(t);
     let once = true;
