@@ -965,13 +965,13 @@ class Ledger:
             self.event("bot_changed", {"from": old, "to": bot_id}, db=db)
         return True
 
-    def ingest(self, batch: Iterable, origin: str) -> list[str]:
+    def ingest(self, batch: Iterable, origin: str, also=None) -> list[str]:
         """Record a batch of chat.Decision in ONE transaction. Returns new
         job ids.
 
         Rejected input is recorded minimally -- ids and the reason -- and
         its text is never stored. Accepted messages become jobs; `origin` says where
-        they came from (ORIGIN). An empty
+        they came from (ORIGIN); `also(job_id, db)` keeps the rest of it in the same save. An empty
         batch proves the path to him is up (last_poll_success)."""
         batch = list(batch)
         now = iso(self.now())
@@ -1009,6 +1009,8 @@ class Ledger:
                     db.execute("INSERT INTO job_text(job_id, text) VALUES(?, ?)",
                                (job_id, inc.text or ""))
                     self.set_origin(job_id, origin, db)
+                    if also:
+                        also(job_id, db)
                     new_jobs.append(job_id)
             self.set_meta("last_poll_success", now, db)
         return new_jobs

@@ -153,8 +153,8 @@ def test_what_the_link_said_wrongly_is_kept_as_not_known(g):
     class Link:
         def site_from(self, copy):
             return "X" * 16
-    g.m.c.site_guard.typed("job", "1", Link())
-    assert g.m.c.ledger.get_meta("site_from:job") == ""
+    g.m.c.discord_chat.link = Link()
+    assert g.m.c._typed_on("1") == ""
 
 
 # -- a removal cut off --------------------------------------------------------------------------

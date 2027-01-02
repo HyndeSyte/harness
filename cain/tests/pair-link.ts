@@ -34,7 +34,7 @@ site = new SiteAnswers({
     : Response.json(queue, { headers: { "x-surface-reads": "3,4,5,6,7" } })) as any,
 } as any);
 const route = linkRoutes({ link: r.link, toHarness: async () => true, site: { list: () => site.list(), find: (w: unknown) => site.find(w),
-  proof: (id: string) => site.proof(id), from: (id: string) => site.from(id) } } as any);
+  proof: (id: string) => site.proof(id), from: (id: string) => site.from(id), after: (id: string) => site.after(id) } } as any);
 
 const lines = console[Symbol.asyncIterator]();
 const say = (x: unknown) => console.log(JSON.stringify(x));

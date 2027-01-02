@@ -31,6 +31,7 @@ class Pair(Guarded):
                                      encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         m.link.site_proof = lambda copy: self.asks("/site-proof", copy)
         m.link.site_from = lambda copy: (self.asks("/site-from", copy) or {}).get("device")
+        m.link.typed_after = lambda copy: [x or "" for x in self.asks("/site-from", copy)["after"]]
 
     def order(self, do, **kw):
         self.link.stdin.write(json.dumps({"do": do, "now": int(self.m.clock().timestamp() * 1000), **kw}) + "\n")

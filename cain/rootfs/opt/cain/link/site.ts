@@ -384,8 +384,14 @@ export class SiteAnswers {
 
   // The added device his words behind the copy `id` were typed on, or null: the one whose tag names their drop.
   from(id: string): string | null {
-    const e = this.thread().entries.find((x) => x.id === id && x.from === "you" && x.drop);
+    return this.typedOn(this.thread().entries.find((x) => x.id === id && x.from === "you" && x.drop));
+  }
+  private typedOn(e?: TalkFile["entries"][number]): string | null {
     return this.listedDevices().find((d) => e?.nonce && talkTag(d.id, "message", e.nonce) === e.drop)?.id ?? null;
+  }
+  // The same for each message typed on his site after the one with this id, whoever wrote that.
+  after(id: string): (string | null)[] {
+    return this.thread().entries.filter((x) => x.from === "you" && x.drop && BigInt(x.id) > BigInt(id)).map((x) => this.typedOn(x));
   }
 
   // -- devices -----------------------------------------------------------------
