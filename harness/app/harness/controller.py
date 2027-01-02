@@ -473,7 +473,10 @@ class Controller:
             migrate.after_restore(self.ledger, self.config.owner_user_id, self.config.timezone)
         except Exception as e:                 # noqa: BLE001: never stops the start
             log.warning("the held requests of the records set aside couldn't be posted back: %s", type(e).__name__)
-        site_guard.fill_origins(self.ledger)
+        try:
+            site_guard.fill_origins(self.ledger)
+        except Exception as e:                 # noqa: BLE001: never stops the start, and what isn't filled asks for his tap
+            log.warning("whose words the older requests are couldn't be filled in: %s", type(e).__name__)
         self.runner.reconcile_after_restart()
         if self.family_add is not None:
             self.family_add.reconcile_after_restart()

@@ -10,6 +10,7 @@ import pytest
 from harness import choices, controller, effects, ledger as ledger_mod, runner, site_guard
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
+from test_handover_round20_taps import FailingHoldReads
 from test_site_change import DENTIST, LUNCH
 from test_site_guard import g  # noqa: F401
 from test_site_guard_points import newest
@@ -180,6 +181,23 @@ def test_an_open_job_from_before_the_update_is_his_words_only_when_its_rows_say_
     assert (site_guard.why(L, pid) == "") == goes_on
     site_guard.fill_origins(L)                                    # and a second start changes nothing
     assert L.origin(job) == ("" if goes_on else None)
+
+
+def test_a_database_error_while_the_start_looks_stops_nothing_and_leaves_the_job_unknown(g, monkeypatch):  # noqa: F811
+    L = g.m.ledger
+    held(g)
+    job = says(g, LUNCH)
+    before(L)
+    restart(g)
+    held(g)                                                       # only the start's own look is tried here
+    with monkeypatch.context() as mp:
+        mp.setattr(L, "db", FailingHoldReads(L.db))
+        g.m.c.tick()
+    assert g.m.c._reconciled and L.origin(job) is None and not g.events("Lunch")
+    assert site_guard.why(L, newest(g)["id"]) == site_guard.UNKNOWN
+    restart(g)                                                    # and the next start looks again
+    turns(g)
+    assert L.origin(job) == "" and not g.events("Lunch")        # cut short twice, it isn't done, and he hears it
 
 
 def test_a_removed_devices_typed_words_stay_stopped_over_restarts_and_older_records(g, journal):  # noqa: F811
