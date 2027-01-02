@@ -14,7 +14,7 @@ const LINK = ["reminders.ts", "shown.ts"].map((f) => read(join(AT, "link", f))).
 // By notice.sh's kind. All of each: what he does, and what happens until then.
 const HIS: Record<string, RegExp[]> = {
   "reminders-stuck": [/^Look at your calendar for 3:00 PM\. /, /Until you hear that they work again, others may not come/],
-  "reminder-missed": [/^Look at your calendar for 3:00 PM\. /, /open your site on your phone and see at the end of Home that alerts are on\. Until they are, others may not come/],
+  "reminder-missed": [/^Look at your calendar for 3:00 PM\. /, /open your site on your phone and see that alerts are on\. Until they are, others may not come/],
 };
 // What ends one, by notice.sh's group: only after he was told (notice.sh keeps what stands).
 const ENDS = ["remindersoff"];
