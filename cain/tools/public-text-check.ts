@@ -265,16 +265,7 @@ export function pushRecords(input: string): PushRecord[] | { error: string } {
 // may hold what was fetched from a URL it no longer has; a commit on a private mirror is never taken as public. The
 // URL is read only when it can only be the destination (destinationReadable); otherwise, or when the destination
 // can't be read, every commit is checked. A deletion publishes nothing.
-export function pushTexts(cwd: string, url: string, records: PushRecord[]): PublicText[] | { error: string } {
-  const git = (args: string[], input?: string) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024, input,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-  const ids = new Set(records.map((r) => r.remoteSha));
-  const listed = destinationReadable(url) && git(["ls-remote", "--get-url", url]).stdout === `${url}\n` ? listRemote(cwd, url) : null;
-  if (listed && listed.status !== 0) console.error("privacy check: the destination's refs couldn't be read, so every commit this push carries was checked");
-  if (listed?.status === 0) for (const l of String(listed.stdout).split("\n")) { const id = l.split("\t")[0]; if (/^[0-9a-f]{40,64}$/.test(id)) ids.add(id); }
-  const asked = [...ids].filter((id) => !/^0+$/.test(id));
-  const have = asked.length ? git(["cat-file", "--batch-check=%(objectname)"], asked.join("\n") + "\n") : null;
-  const not = have?.status === 0 ? String(have.stdout).split("\n").filter((l) => /^[0-9a-f]{40,64}$/.test(l)) : [];
+export function pushTexts(cwd: string, url: string, records: PushRecord[], not = alreadyThere(cwd, url, records)): PublicText[] | { error: string } {
   const refs = records.map((r) => [r.localRef, r.localSha, r.remoteRef, r.remoteSha]);
   const out: PublicText[] = [], seen = new Set<string>();
   for (const [, localSha, remoteRef] of refs) {
@@ -287,6 +278,19 @@ export function pushTexts(cwd: string, url: string, records: PushRecord[]): Publ
     for (const p of [...t, ...c]) if (!seen.has(p.what)) { seen.add(p.what); out.push(p); }
   }
   return out;
+}
+
+// The commits here that the destination is known to have (above). The added lines (public-lines-check.ts) leave out the same ones.
+export function alreadyThere(cwd: string, url: string, records: PushRecord[]): string[] {
+  const git = (args: string[], input?: string) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024, input,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const ids = new Set(records.map((r) => r.remoteSha));
+  const listed = destinationReadable(url) && git(["ls-remote", "--get-url", url]).stdout === `${url}\n` ? listRemote(cwd, url) : null;
+  if (listed && listed.status !== 0) console.error("privacy check: the destination's refs couldn't be read, so every commit this push carries was checked");
+  if (listed?.status === 0) for (const l of String(listed.stdout).split("\n")) { const id = l.split("\t")[0]; if (/^[0-9a-f]{40,64}$/.test(id)) ids.add(id); }
+  const asked = [...ids].filter((id) => !/^0+$/.test(id));
+  const have = asked.length ? git(["cat-file", "--batch-check=%(objectname)"], asked.join("\n") + "\n") : null;
+  return have?.status === 0 ? String(have.stdout).split("\n").filter((l) => /^[0-9a-f]{40,64}$/.test(l)) : [];
 }
 
 // git ls-remote of the pushed URL that can't hang: ssh in batch mode (never a passphrase or host key prompt), with the

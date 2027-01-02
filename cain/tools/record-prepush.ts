@@ -17,7 +17,8 @@
 //          PUBLIC_TEXT_PRIVATE_REMOTE (private remotes' whole URLs, not checked; default the record)
 //
 // Dane pushing by hand from a terminal has no session id: git push --no-verify skips it.
-import { SIGNATURE_MATCH, checkPublicText, isPrivateRemote, pushRecords, pushTexts, readTerms, signatureHint } from "./public-text-check.ts";
+import { addedBy, checkAdded, notRead } from "./public-lines-check.ts";
+import { SIGNATURE_MATCH, alreadyThere, checkPublicText, isPrivateRemote, pushRecords, pushTexts, readTerms, signatureHint } from "./public-text-check.ts";
 import { clone, fetch, holdsAt, sessionOf } from "./record-lib.ts";
 
 const refuse = (why: string): never => { console.error(`push refused: ${why}`); process.exit(1); };
@@ -29,21 +30,30 @@ const records = parsed as Exclude<typeof parsed, { error: string }>;
 
 // The privacy check of what this push makes public besides its files (public-text-check.ts), before the hold guard
 // so none of its early exits skips it. Unset PUBLIC_TEXT_TERMS: not run, and a push to anything but a private remote
-// says so on one stderr line (never silently off). Set but blank, or a list that is missing
+// says so on stderr (never silently off). Set but blank, or a list that is missing
 // or unreadable, or a bad PUBLIC_TEXT_PRIVATE_REMOTE: refused, since a check meant to run never counts as a pass.
 const termsFile = process.env.PUBLIC_TEXT_TERMS;
 if (termsFile === undefined) {
   if (isPrivateRemote(process.env.PUBLIC_TEXT_PRIVATE_REMOTE, url) !== true)
-    console.error("privacy check did not run: PUBLIC_TEXT_TERMS is unset, so the text this push makes public (commit messages, authors, ref and tag names) was not checked");
+    console.error("WARNING: nothing this push makes public was checked.\nprivacy check did not run: PUBLIC_TEXT_TERMS is unset, so its commit messages, authors, ref and tag names, added lines and file names went unread. Set it to the private-terms list's path.");
 } else {
   const exempt = isPrivateRemote(process.env.PUBLIC_TEXT_PRIVATE_REMOTE, url);
   if (typeof exempt === "object") refuse(exempt.error);
   if (exempt !== true) {
     if (!termsFile.trim())
       refuse("PUBLIC_TEXT_TERMS is set but empty, so it names no private-terms list and what this push makes public can't be checked. Set it to the list's path, or unset it to push without the check.");
-    const texts = pushTexts(process.cwd(), url, records);
+    const there = alreadyThere(process.cwd(), url, records), texts = pushTexts(process.cwd(), url, records, there);
     const terms = readTerms(termsFile), found = Array.isArray(texts) ? checkPublicText(texts, terms) : [texts.error];
     if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.${signatureHint(found, Array.isArray(texts) ? texts : [], terms) ? ` ${SIGNATURE_MATCH}` : ""}`);
+    // Then the files: every line these commits add, and the names of new files (public-lines-check.ts).
+    const shas = [...new Set(records.map((r) => r.localSha).filter((id) => !/^0+$/.test(id)))];
+    if (shas.length) {
+      const added = addedBy(process.cwd(), [...shas, ...(there.length ? ["--not", ...there] : [])]);
+      const lines = "error" in added ? [added.error] : checkAdded(added, terms), skipped = "error" in added ? null : notRead(added.unread, terms);
+      if (lines.length)
+        refuse(`the lines this push adds didn't pass the privacy check:\n${lines.slice(0, 40).map((l) => `  ${l}`).join("\n")}${lines.length > 40 ? `\n  and ${lines.length - 40} more` : ""}\nPut an invented name in its place (tests/samples.py has some) and rewrite the commit that added it: a later fix leaves it in the history.`);
+      if (skipped) console.error(skipped);
+    }
   }
 }
 
