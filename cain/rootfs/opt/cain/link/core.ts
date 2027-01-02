@@ -263,6 +263,9 @@ const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its lin
 export const siteLine = (label: string) => `Answered on your site: ${label}`;
 export const ENROLL_PREFIX = "k:site:";
 export const ENROLL_LIFE_MS = 30 * 60_000;
+// What came of his tap on that card (site.ts enrollAnswer). `added`: by an earlier tap on it, whatever this one says. `said`:
+// the card's whole line, where neither "Added" nor "Not added" says it.
+export interface EnrollSaid { ok: boolean; label?: string; why?: string; added?: boolean; said?: string }
 // Review round 4: "forget my iPad" from Cain only asks. The card names the device, and only his Remove it tap, on that
 // card, for that device id, once, takes it off (site.ts forgetAnswer). Fix-only round 3: these two never start with
 // ENROLL_PREFIX (or it with them), so a removal or keep tap can never be read as an enrollment one.
@@ -544,7 +547,7 @@ export interface Shown {
   // refuses it. Review round 2: one whose press may still apply (202, or no reply) keeps it until the specialist's
   // note settles it, or SITE_PENDING_MS passes (then nothing is recorded: it can't be told whether it applied).
   sitePending?: { nonce: string; at: number };
-  enroll?: { id: string; nonce?: string };           // 0.28.0: the link's card asking whether a new device may answer from his site
+  enroll?: { id: string; nonce?: string };   // 0.28.0: the link's card asking whether a new device may answer from his site
   forget?: { id: string; tag?: string }; // review round 4: the link's card asking whether to remove a device (forgetCard)
 }
 // The values an ask quotes, in straight double quotes, as the link posts it: what a "Use it"
@@ -587,7 +590,8 @@ export interface State {
   // 0.28.0 review round 2: answers from his site pressed on a specialist's card whose outcome the press's reply didn't
   // carry (the specialist busy past its wait, or no reply), by the press's site id: settled by the specialist's own
   // site:<id> note (followup). Kept a day.
-  sitePresses?: Record<string, { nonce: string; card: string; label: string; at: number }>;
+  // `said`: the specialist's word on it, kept with it so that no stop between here and his site can lose it (site.ts leftovers).
+  sitePresses?: Record<string, { nonce: string; card: string; label: string; at: number; said?: Pick<SiteVerdict, "state" | "why"> }>;
 }
 // last: the newest part of what he sent; asks: its last line asks something. Seeded ids
 // have neither, so they never hold the moving Stop.
@@ -995,7 +999,7 @@ export interface Deps {
   // the HTTP status and body; null when it didn't answer). Absent: such an answer is refused, never pressed blind.
   press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
   // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
-  siteEnroll?: (id: string, yes: boolean, nonce?: string) => { ok: boolean; label?: string; why?: string; added?: boolean };
+  siteEnroll?: (id: string, yes: boolean, nonce?: string) => EnrollSaid;
   // Review round 4: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
   siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
@@ -1590,10 +1594,25 @@ export class Link {
     const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
     return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
   }
+  // The copy of that message in his DM, from a post begun at `since` whose end isn't known, or null when it surely isn't
+  // there; throws when that can't be told. `taken`: the copies already known for another message's. Of several it is the
+  // oldest, or the one that carries this message's nonce, should Discord give that back.
+  async siteSent(text: string, nonce: string, since: number, taken: (id: string) => boolean): Promise<{ id: string; chat_id: string; user: string; user_id: string } | null> {
+    const { owner, dm } = await this.identity(), words = fit(text).trim(), own = stableNonce("site-talk", nonce);
+    let id = "";
+    await this.findPost(since, (m, x, t) => {
+      if (t !== words || taken(x)) return false;
+      id = x;
+      return m.nonce === own;
+    });
+    return id ? { id, chat_id: dm, user: await this.ownerName(owner), user_id: owner } : null;
+  }
   // The calendar App's words on a tap of his it didn't take (site.ts handTap), as a reply to that tap's copy, so they join
-  // his talk like any answer; the same nonce again comes back as the message already made.
+  // his talk like any answer. It is looked for first, for a try before may have got there: once is enough.
   async siteReply(text: string, replyTo: string, nonce: string): Promise<void> {
-    const msg = await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
+    const words = fit(text).trim();
+    const msg = (await this.findPost(snowflakeTime(replyTo), (m, _, t) => t === words && m.message_reference?.message_id === replyTo))
+      ?? await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
     const id = String(msg.id);
     await this.sent({ tool: "reply", ids: [id], question: false, call: `site-tap-${id}`, reply_to: replyTo }, { background: true });
   }
@@ -2023,24 +2042,26 @@ export class Link {
   // further than the link looks.
   private async findPosted(card: Card): Promise<any> {
     const mark = card.posting!;
-    const { dm, bot } = await this.identity();
     const known = this.d.load().messages;
     const words = fit(card.text).trim();
     const exact = digest(words, card.rows);
     const wordsAlone = digest("", card.rows) !== mark.rows;
-    const from = mark.at - 60_000;
+    return this.findPost(mark.at, (m, id, text) => !known[id] && (digest(text, m.components) === exact || (wordsAlone && text === words)));
+  }
+  // The newest of the bot's messages in his DM that `is` says is the one, from a minute before `since`; null when none is.
+  private async findPost(since: number, is: (m: any, id: string, text: string) => boolean): Promise<any> {
+    const { dm, bot } = await this.identity(), from = since - 60_000;
     let before = "";
     for (let page = 0; page < HISTORY_PAGES; page++) {
       const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100${before ? `&before=${before}` : ""}`);
-      if (!Array.isArray(batch) || !batch.length) return null;
+      if (!Array.isArray(batch)) throw new Error("his DM couldn't be read");
       for (const m of batch) {
         const id = String(m?.id ?? "");
-        if (String(m?.author?.id ?? "") !== bot || known[id] || snowflakeTime(id) < from) continue;
-        const text = String(m.content ?? "").trim();
-        if (digest(text, m.components) === exact || (wordsAlone && text === words)) return m;
+        if (String(m?.author?.id ?? "") === bot && snowflakeTime(id) >= from && is(m, id, String(m.content ?? "").trim())) return m;
       }
+      if (batch.length < 100) return null;
       before = String(batch[batch.length - 1].id);
-      if (batch.length < 100 || snowflakeTime(before) < from) return null;
+      if (snowflakeTime(before) < from) return null;
     }
     throw new Error("his DM goes back further than the link looks");
   }
@@ -4799,10 +4820,10 @@ export class Link {
     const card = this.cardOf(msgId);
     if (!this.d.press || card === null) return "refused: the calendar specialist can't take answers from your site yet";
     const id = String(it.site.id);
-    const mark = (on: boolean) => {
+    const mark = (said?: Pick<SiteVerdict, "state" | "why">) => {
       const s = this.d.load();
       const m = s.messages[msgId];
-      if (on) {
+      if (!said) {
         if (m) m.sitePending = { nonce: String(it.site.nonce), at: this.d.now() };
         const now = this.d.now();
         const presses = Object.fromEntries(Object.entries(s.sitePresses ?? {}).filter(([, p]) => now - p.at < DAY));
@@ -4810,18 +4831,18 @@ export class Link {
         s.sitePresses = presses;
       } else {
         if (m?.sitePending?.nonce === String(it.site.nonce)) delete m.sitePending;
-        if (s.sitePresses) delete s.sitePresses[id];
+        if (s.sitePresses?.[id]) s.sitePresses[id].said = said;
       }
       this.d.save(s);
     };
-    mark(true);
+    mark();
     it.site.began = true;
     // What the specialist said stands, whether or not the mark can be taken off: it runs out by itself.
-    const unmark = () => { try { mark(false); } catch (e) { this.log(`couldn't note that an answer from his site is settled: ${reason(e)}`); } };
+    const settle = (said: Pick<SiteVerdict, "state" | "why">) => { try { mark(said); } catch (e) { this.log(`couldn't note that an answer from his site is settled: ${reason(e)}`); } };
     let r: { status: number; body: any } | null = null;
     try { r = await this.d.press({ id, token: "", app: "site", custom_id: cid, message_id: card }); }
     catch { r = null; }
-    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { it.site.went = it.site.card = true; unmark(); return "to specialist"; }
+    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { it.site.went = it.site.card = true; settle({ state: "applied", why: null }); return "to specialist"; }
     // Definite: its reply carries the press's own result (refused, with what the card would have said), or a refusal
     // it made before taking the press at all (400: not a site press; 403: not signed by the link).
     // A tap whose outcome the specialist itself can't tell (outcome "unknown": cut off after it began) is not one.
@@ -4832,10 +4853,10 @@ export class Link {
       this.log(`an answer from his site on card ${card} waits on the specialist's word (${r ? r.status : "no answer"}); it may still apply`);
       return "site pending";
     }
-    unmark();
     const said = typeof r?.body?.said === "string" ? r.body.said.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
     const why = said ? `the calendar specialist said: ${said.slice(0, 120)}` : "the calendar specialist didn't take it";
     this.log(`an answer from his site on card ${card} wasn't taken by the specialist (${r!.status})`);
+    settle({ state: "refused", why });
     return `refused: ${why}`;
   }
 
@@ -4844,18 +4865,17 @@ export class Link {
   private async siteSettle(id: string, press: string): Promise<void> {
     const s = this.d.load();
     const p = s.sitePresses?.[id];
-    if (!p) { this.log("the specialist's word came on a site answer the link no longer waits on; nothing recorded"); return; }
-    delete s.sitePresses![id];
+    if (!p || p.said) { this.log("the specialist's word came on a site answer the link no longer waits on; nothing recorded"); return; }
+    const applied = press === "ok", why = applied ? null : `the calendar specialist said: ${press.replace(/\s+/g, " ").slice(0, 120)}`;
+    p.said = { state: applied ? "applied" : "refused", why };
     const m = s.messages[p.card];
     if (m?.sitePending?.nonce === p.nonce) delete m.sitePending;
     this.d.save(s);
-    const applied = press === "ok";
     const open = !!m && !!m.buttons && !m.outcome && !m.gone;
     this.log(`the specialist's word on an answer from his site came after its press: ${applied ? "applied" : "refused"}`);
     if (applied) await this.siteNote(p.card, siteLine(p.label));
     try {
-      await this.d.siteSettled?.({ nonce: p.nonce, card: p.card, label: p.label, state: applied ? "applied" : "refused",
-        why: applied ? null : `the calendar specialist said: ${press.replace(/\s+/g, " ").slice(0, 120)}`, open });
+      await this.d.siteSettled?.({ nonce: p.nonce, card: p.card, label: p.label, ...p.said, open });
     } catch (e) { this.log(`couldn't record a site answer's outcome: ${reason(e)}`); }
   }
 
@@ -4874,14 +4894,13 @@ export class Link {
   // 0.28.0: the card asking whether a new device may answer from his site. The label is built from fixed words and the
   // code is the one his site's set-up screen shows, so he can see they match. Only his Add it tap pins the device.
   // Review round 2: it says in plain words to tap Add it only if his site shows this same code (his site reads the
-  // waiting device's id and code from the signed snapshot, site.json pending). A card that is up and whose line in the
-  // link's record couldn't be saved is only written down the next time: one set-up, one card.
-  private enrollUp: { nonce: string; msg: any } | null = null;
-  async enrollCard(e: { id: string; label: string; code: string; nonce?: string }): Promise<string> {
+  // waiting device's id and code from the signed snapshot, site.json pending). `since`: a try begun then may have put it up,
+  // so his DM is looked in first (findPost), and it is posted only where it surely isn't there: one set-up, one card.
+  async enrollCard(e: { id: string; label: string; code: string; nonce?: string; since?: number }): Promise<string> {
     const text = `Add ${e.label} so you can answer from your site? Tap Add it only if your site shows code ${e.code}.`;
-    const msg = e.nonce && this.enrollUp?.nonce === e.nonce ? this.enrollUp.msg : await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
-      { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
-    if (e.nonce) this.enrollUp = { nonce: e.nonce, msg };
+    const msg = (e.since === undefined ? null : await this.findPost(e.since, (_m, _id, t) => t === text))
+      ?? await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
+        { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
     const s = this.d.load();
     this.remember(s, msg, { kind: "notice", item: "none", question: `enroll:${e.id}`, posted: this.d.now(),
       expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id, nonce: e.nonce } });
@@ -4896,7 +4915,7 @@ export class Link {
     const id = rec?.enroll?.id ?? "";
     let yes = cid === `${ENROLL_PREFIX}add:${id}`;
     if (it?.site || !rec || (!yes && cid !== `${ENROLL_PREFIX}no:${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
-    let r: { ok: boolean; label?: string; why?: string; added?: boolean };
+    let r: EnrollSaid;
     try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.enroll?.nonce) : { ok: false, why: "home can't keep devices right now" }; }
     catch (e) {                                      // nothing was decided, so the card stays up while the set-up waits
       this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`);
@@ -4905,7 +4924,7 @@ export class Link {
       return "unsaved";
     }
     yes ||= !!r.added;                               // added by an earlier tap on this card, whose line couldn't be saved
-    const line = !r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : yes ? `Added: ${r.label ?? "that device"} can answer from your site.` : "Not added.";
+    const line = r.said ? r.said : !r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : yes ? `Added: ${r.label ?? "that device"} can answer from your site.` : "Not added.";
     const content = withLine(String(it.message?.content ?? ""), line);
     const s2 = this.d.load();
     const m = s2.messages[msgId];
