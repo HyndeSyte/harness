@@ -260,11 +260,11 @@ def test_one_device_that_cant_be_read_holds_only_what_came_from_it(g):  # noqa: 
     assert len(g.events("Lunch")) == 1 and not g.m.ledger.unread
 
 
-@pytest.mark.parametrize("then", ["written", "held", "stopped"])
+@pytest.mark.parametrize("then", ["written", "held", "stopped", "removed while held"])
 def test_the_write_of_what_he_typed_and_tapped(g, then):  # noqa: F811
     g.does(DENTIST)
     taken(g, LUNCH)
-    hold = holds(g, *[g.dev][:then == "held"])
+    hold = holds(g, *[g.dev][:"held" in then])
     if then == "stopped":
         asking(g)["content"] = site_words.removed_text(g.dev.id)
     for _ in range(3):
@@ -272,11 +272,13 @@ def test_the_write_of_what_he_typed_and_tapped(g, then):  # noqa: F811
     g.m.c.outbox.flush()
     row = g.m.ledger.db.execute("SELECT state FROM proposals ORDER BY rowid DESC LIMIT 1").fetchone()
     assert len(g.events("Lunch")) == (then == "written")
-    assert (row["state"] == "approved") == (then == "held")
+    assert (row["state"] == "approved") == ("held" in then)
     assert any(site_guard.REMOVED in s for s in g.m.seen()) == (then == "stopped")
+    if "removed" in then:
+        g.removes()
     hold.ends()
     g.turn(5)
-    assert len(g.events("Lunch")) == (then != "stopped")
+    assert len(g.events("Lunch")) == (then in ("written", "held"))
 
 
 def test_his_words_and_his_undo_on_such_a_device_wait_and_then_go(g):  # noqa: F811
