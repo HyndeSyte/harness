@@ -62,6 +62,11 @@ test("oldest first goes by the date each row shows: the day he asked, as that da
   expect(ids(roadmap(b).next)).toEqual(["A2", "A4", "A3", "A1"]);
 });
 
+test("a wait told only in trade words says so, and never that it waits on nothing", () => {
+  show(<Roadmap />, board([item("A1", "queued", 4, 9, { waits: "Ship card." }), item("A2", "queued", 4, 9, { waits: null })]));
+  expect([text("row-A1"), text("row-A2")]).toEqual([expect.stringContaining("Waiting on: No plain words for it yet"), expect.stringContaining("Waiting on: Nothing right now")]);
+});
+
 test("one whose time on the list can't be read goes last, with no age, and leaves the others in their order", () => {
   const lost = { since: "x", asked: null, title: "Undated" };
   const b = board([item("A1", "queued", 1, 9, lost), item("A9", "queued", 4, 9), item("A5", "queued", 2, 9), item("A2", "queued", 6, 9)]);

@@ -113,7 +113,7 @@ export const placeSay = (t: One, i = (t.steps ?? []).findIndex((s) => s.s === "n
 export function nextSay(t: One, today: string): string | null {
   const on = nowStep(t)?.t;
   const next = turnOf(t, today) === "his" && t.next && !saysSame(t.next, on) ? t.next : on;
-  return next ? `Next: ${next}` : null;
+  return next === SHORT ? next : next ? `Next: ${next}` : null;
 }
 // What a screen reader hears for the mark: where it is and whose move, which the eye has from the colour.
 export function stepSay(t: One, today: string, i = (t.steps ?? []).findIndex((s) => s.s === "now")): string {
@@ -130,6 +130,11 @@ export const bigOnes = (things: readonly One[], today: string) =>
   things
     .filter((t) => isBig(t, today))
     .sort((a, b) => TURNS.indexOf(turnOf(a, today)) - TURNS.indexOf(turnOf(b, today)) || byPress(today)(a, b));
+
+const AHEAD = 14; // days
+// Today's: his move, or a day close by.
+export const nearOnes = (things: readonly One[], today: string) =>
+  bigOnes(things, today).filter((t) => turnOf(t, today) === "his" || [nextDay(t, today), ...t.steps!.map((s) => (s.s === "done" ? null : s.on))].some((d) => !!d && d >= today && d <= plusDays(today, AHEAD)));
 
 export const TIMES = [
   { id: "now", name: "Now" },
@@ -209,7 +214,7 @@ export function loadSub(all: readonly Lane[], today: string, more = 0, joined: r
     wait && `${wait}.`,
     full.length === 1 ? `${full[0]} is the crowded one.` : full.length === 2 ? `${full[0]} and ${full[1]} are crowded.` : full.length ? `${Cap(word(full.length))} parts are crowded.` : null,
     // With some of the list still at home, nothing here is proof that there is none.
-    cain ? `Cain is moving ${word(cain)}.` : more ? null : "Cain has nothing under way here.",
+    cain ? `Cain is moving ${word(cain)} of your things.` : more ? null : "Cain has nothing under way here.",
     more ? `${Cap(word(more))} more stayed home.` : null,
   ].filter(Boolean).join(" ");
 }
@@ -326,9 +331,14 @@ export interface NeedsOf {
 }
 // By what is lost and by when: a last day inside a week, the nearest first; then what is just past, the newest first; then
 // Cain's questions, since his work stops on them; then mail that costs or lapses; then the rest.
+export const HELD = "Details locked";
+export const SHORT = "Tap for the details";
+const heldLine = (cut: One["cut"]) => (cut === "shut" ? HELD : cut ? SHORT : null);
 // What is under its name there. `step`: its next step in place of his part, for the row whose button says he did that.
-export const needLine = (t: One, today: string, step = false): string | null =>
-  [dangerLine(t), bindLine(t, today), t.choice ? null : step ? t.next : t.mine].filter(Boolean).join(". ").replace(/\.\. /g, ". ") || null;
+export function needLine(t: One, today: string, step = false): string {
+  const day = bindLine(t, today), words = t.choice ? null : step ? t.next : (t.mine ?? t.next);
+  return [dangerLine(t), day, words ?? (day ? null : ((t.bare ? null : heldLine(t.cut)) ?? "No day yet"))].filter(Boolean).join(". ").replace(/\.\. /g, ". ");
+}
 // His move, and someone could be hurt or something about it is near. Any other of his can wait.
 export function pressing(t: One, today: string): boolean {
   const due = nextDay(t, today);

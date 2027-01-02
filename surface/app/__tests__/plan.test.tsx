@@ -47,9 +47,17 @@ afterEach(() => {
 });
 
 test("the first picture is where three hours could go, and only the sure ones are counted", () => {
+  const life = makeLife(mockAt);
   show();
-  expect(text("finding")).toBe("Two places look free for three hours, but three regular jobs have no hours yet");
-  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Two places look free for three hours, but three regular jobs have no hours yet", "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move"]);
+  // Regular jobs with no hours here: no day of the week is free for sure.
+  expect([text("finding"), text("finding-sub")]).toEqual(["No sure place for three hours this week", expect.stringMatching(/^Three regular jobs have no hours yet\. \w+ might work\.$/)]);
+  tap("day-2027-01-09");
+  expect(text("day")).toMatch(/8 AM to 6 PM: might work\. Nothing is on the calendar then, but three regular jobs have no hours here\./);
+  cleanup();
+  show({}, { body: { ...life, duties: [] } });
+  const LOCKED = "Two places look free for three hours, but Health is locked";
+  expect(text("finding")).toBe(LOCKED);
+  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual([LOCKED, "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move"]);
   expect(["sure", "may", "said", "later", "backs"].filter((id) => screen.queryByTestId(id))).toEqual([]);
   // What a fold holds back about its own numbers is on its row.
   expect([text("fold-times"), text("fold-said")]).toEqual(["Exact timesShow", "Week by weekShow"]);
@@ -59,9 +67,9 @@ test("the first picture is where three hours could go, and only the sure ones ar
   expect(text("may")).toMatch(/^Might work.*it is a workday/);
   tap("fold-times");
   expect(screen.queryByTestId("may")).toBeNull();
-  tap("fold-said");
-  tap("days");
+  tap("days"); // on the page itself, no fold opened
   expect(mockPush).toHaveBeenLastCalledWith("/days");
+  tap("fold-said");
   expect(text("week-0")).toMatch(/busy on your work calendar/);
   tap("need-1");
   expect(screen.getByText("Where could an hour go?")).toBeTruthy();
@@ -332,7 +340,7 @@ test("two things at one time are still said to be when neither can be named, and
 test("a place of one hour says so", () => {
   const days = sampleDays(mockAt);
   const on = (k: string, s: string, e: string) => ({ ...days.events.find((x) => x.c === "me" && x.s.length > 10)!, k, t: k, s: `2027-01-09T${s}:00Z`, e: `2027-01-09T${e}:00Z` });
-  show({ days: { ...days, tz: "UTC", events: [on("one", "08:00", "12:00"), on("two", "13:00", "22:00")] } });
+  show({ days: { ...days, tz: "UTC", events: [on("one", "08:00", "12:00"), on("two", "13:00", "22:00")] } }, { body: { ...makeLife(mockAt), duties: [] } });
   tap("need-1");
   expect(text("day-2027-01-09")).toMatch(/(^|\D)1 hour(?!s)/);
 });

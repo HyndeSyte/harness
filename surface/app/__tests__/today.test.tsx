@@ -7,12 +7,12 @@ import { CALENDAR_OFF, CalendarContext, type Calendar } from "../src/calendar-li
 import type { BoardState } from "../src/data";
 import { makeFixture, makeLife } from "../src/dev/fixture";
 import type { Need } from "../src/life";
-import { shut, unlock } from "../src/lock";
+import { noSum, shut, sumless, unlock } from "../src/lock";
 import { OwedContext, OWED_OFF } from "../src/owed-live";
 import { toBoard } from "../src/snapshot";
 import { DayStrip } from "../src/components/Strip";
 import { FontScale } from "../src/components/Text";
-import { PILL, skyOf, spoken, stripOf, troubleOf } from "../src/today";
+import { aheadOf, PILL, skyOf, spoken, stripOf, tomorrowSay, troubleOf } from "../src/today";
 
 // Today on the days it is easy to get wrong: nothing on, a thing with no place, an old copy, no signal, no calendar.
 const mockPush = jest.fn();
@@ -385,5 +385,128 @@ describe("his workout's row", () => {
   test("on the phone it is under what needs him, so it never pushes that down", () => {
     show(daysOf(withDrive), { life, live: { body: life } });
     expect(after("needs")).toBe(true);
+  });
+});
+
+describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
+  // The page measures again only when it is told that its size changed.
+  const wide = (n: number) => ((mockWidth = n), act(() => void window.dispatchEvent(new Event("resize"))));
+  beforeEach(() => void wide(width));
+  afterEach(() => void (wide(390), act(shut)));
+  const before = (a: string, b: string) => !!(screen.getByTestId(a).compareDocumentPosition(screen.getByTestId(b)) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const shed = (k: string, over: object = {}) => ({ k, t: `Shed ${k}`, a: "home" as const, who: "me" as const, when: "week" as const, shows: "all" as const, next: "Pick the wood", steps: [{ t: "Measure", s: "done" as const }, { t: "Pick the wood", s: "now" as const }], ...over });
+  const row = (k: string) => (screen.queryByTestId(`big-${k}`) ?? screen.getByTestId(`need-thing-${k}`)).textContent!;
+  const put = (things: object[], days: DaysAhead | null = null) => show(days, { life: { ...makeLife(now), things } as Life });
+  test("the next five by day, his own and the family's, each opening as on Calendar; work isn't in it", () => {
+    const six = [ev("b", at(8, 0, 6), at(9, 0, 6)), ev("f", at(17, 0, 6), at(18, 0, 6), { c: "family" }), ...[9, 10, 11, 12].map((d) => ev(`n${d}`, at(8, 0, d), at(9, 0, d)))];
+    show(daysOf([...withDrive, ...six], { work: [[at(9, 0, 7), at(17, 0, 7)]] }));
+    expect(text("ahead")).toBe("Coming upTomorrowThing b8:00 AM to 9:00Thing f5:00 PM to 6:00SaturdayThing n98:00 AM to 9:00SundayThing n108:00 AM to 9:00MondayThing n118:00 AM to 9:00Calendar");
+    expect(before("needs", "ahead")).toBe(true);
+    fireEvent.click(screen.getByTestId("ahead-b"));
+    expect(text("event-when")).toMatch(/8:00 AM/);
+    fireEvent.click(screen.getByTestId("calendar"));
+    expect(mockPush).toHaveBeenLastCalledWith("/days");
+  });
+  test("nothing ahead is the one row; no calendar is no row; what lasts all of today is on the page", () => {
+    show(daysOf([ev("h", "2027-01-05", "2027-01-06", { p: PLACE })]));
+    expect([text("finding"), text("ahead"), has("left-h")]).toEqual(["All day: Thing h", "Calendar", false]);
+    show(daysOf(["h", "j"].map((k) => ev(k, "2027-01-05", "2027-01-06", { p: PLACE }))));
+    expect([text("finding"), has("left-h"), has("left-j")]).toEqual(["Two things all day", true, true]);
+    show(null);
+    expect([has("ahead"), has("calendar")]).toEqual([false, false]);
+    expect(aheadOf(daysOf([ev("b", at(8, 0, 6), at(9, 0, 6))], { made: momentOf(now.getTime() - 25 * 3_600_000) }), now)).toEqual([]);
+  });
+  test("what the title names is listed nowhere else, and what it can't say whole is", () => {
+    const next = [ev("b", at(8, 0, 6), at(9, 0, 6)), ev("c", at(10, 0, 6), at(11, 0, 6))];
+    show(daysOf(next));
+    expect([document.body.textContent!.split("Thing b").length - 1, has("ahead-b"), has("ahead-c")]).toEqual([1, false, true]);
+    show(daysOf([{ ...next[0], t: "Thing b ".repeat(9).trim() }]));
+    expect(has("ahead-b")).toBe(true);
+    show(daysOf(withDrive));
+    expect([has("left-a"), has("ahead-a")]).toEqual([false, false]);
+  });
+  test("one just after midnight that he leaves for tonight is there once, and a trip he is on isn't ahead", () => {
+    const night = [ev("n", at(0, 30, 6), at(2, 0, 6), { p: PLACE }), ev("d", at(23, 50), at(0, 30, 6), { c: "drive", o: "n" })];
+    show(daysOf([...withDrive, ...night, ev("trip", "2027-01-04", "2027-01-08")]));
+    expect([screen.queryAllByTestId(/^(left|ahead)-n$/).length, has("ahead-trip"), has("left-trip")]).toEqual([1, false, true]);
+    expect(tomorrowSay(daysOf([...night, ev("trip", "2027-01-04", "2027-01-08")]), now)).toBe("Tomorrow you have one thing on your calendar.");
+  });
+  test("a bare number in a name is no amount, and one that is paid is", () => {
+    const says = (t: string) => sumless({ k: "x", a: "work", t, steps: [] } as never).t === t;
+    expect(["Course 360", "Data 360 exam", "Plan for room 214"].filter((t) => !says(t))).toEqual([]);
+    expect(["Shed for $900", "Pay 900 for the shed", "Put 900 bucks aside", "Shed, 4,200", "Shed, 900k", "$500", "€450 roof", "450 dollars for roof", "Roof patch $450", "450 USD roof"].filter(says)).toEqual([]);
+  });
+  test("an amount is taken out of a name, and a name that is nothing without it has plain words", () => {
+    for (const [name, left] of [
+      ["Roof patch $450", "Roof patch"], ["€450 roof", "roof"], ["450 dollars for roof", "roof"], ["Roof (1,200 USD)", "Roof"], ["Roof $1.5 million", "Roof"], ["Roof, $400-$500", "Roof"], ["Data 360 exam", "Data 360 exam"],
+      ...["$500", "Pay $500", "Roof $4 500", "Roof 4 500 €", "Roof 4,200", "Data 360, $200", "Roof four hundred dollars"].map((t) => [t, "Plain"]),
+    ]) expect([name, noSum(name, "Plain")]).toEqual([name, left]);
+    // In an event or a place a bare number is its own, unless a word for paying or a mark makes it money.
+    for (const name of ["Flight 1234 to Zebra", "Room 2210", "12045 Zebra Road", "Zebra run 360"]) expect(noSum(name, "Plain", true)).toBe(name);
+    for (const name of ["Pay the zebra man 1500", "Zebra barn $1500", "1,500 dollars for the barn", "Deposit 12000"]) expect(noSum(name, "Plain", true)).not.toMatch(/\d/);
+  });
+  test("an event's amount is nowhere on Today, by eye or by ear: the title, the rest of today, all day and what is ahead", async () => {
+    await act(async () => void (await unlock(async () => true)));
+    const sum = (k: string, from: string, to: string, over = {}) => ev(k, from, to, { t: `Roof ${k} $450`, ...over });
+    const late = [ev("z", at(20), at(21), { t: "$500" }), sum("f", at(21), at(22), { c: "family" })];
+    const day = ev("h", "2027-01-05", "2027-01-06", { t: "€450 fair" }), ahead = [sum("n", at(8, 0, 6), at(9, 0, 6)), sum("m", at(8, 0, 7), at(9, 0, 7), { c: "family" })];
+    const page = () => [document.body.innerHTML, spy.mock.calls.join()].join();
+    const spy = jest.fn();
+    for (const some of [[sum("a", at(10, 30), at(11), { p: PLACE }), ev("d", at(10), at(10, 30), { c: "drive", o: "a" }), ...late, day, ...ahead], [day], ahead]) {
+      show(daysOf(some));
+      expect(page()).not.toMatch(/450|500|[$€]/);
+    }
+    show(daysOf([...withDrive, ...late, ...ahead]));
+    expect([screen.getByTestId("ahead-n").getAttribute("aria-label"), text("ahead-m")]).toEqual([expect.stringMatching(/^Roof n, /), expect.stringContaining("Roof m")]);
+    if (width > 1000) expect([text("left-z"), text("left-f")]).toEqual([expect.stringContaining("Something on your calendar"), expect.stringContaining("Roof f")]);
+  });
+  test("nor is one in a thing, a danger, a good one or a question of Cain's, which is answered where it is read whole", async () => {
+    await act(async () => void (await unlock(async () => true)));
+    const link = "https://discord.com/channels/@me/111111111111111111/222222222222222222";
+    const ask = (words: string, yes: string, n: number) => ({ text: words, link: link.slice(0, -1) + n, posted: now.toISOString(), item: null, offer: { card: `${link.split("/").pop()!.slice(0, -1)}${n}`, rev: "0123456789abcdef", choices: [yes, "No"].map((label) => ({ label, strong: false })) } });
+    const board = { ...toBoard(makeFixture(now)), items: [], waiting: [ask("Roof for $450?", "Yes", 1), ask("Which roof?", "The $450 one", 2)] } as never;
+    const plain = (k: string, over: object) => shed(k, { steps: undefined, t: `Roof ${k} $450`, next: "Order it, 450 dollars", ...over });
+    show(daysOf([]), { board: { board }, life: { ...makeLife(now), things: [plain("a", { when: "now", mine: "Spend 450 dollars" }), plain("b", { who: "cain", danger: true }), plain("c", { when: "later" })] } as Life });
+    expect(document.body.innerHTML).not.toMatch(/450|[$€]/);
+    expect([has("need-thing-a"), has("risk-b")]).toEqual([true, true]);
+    fireEvent.click(screen.getAllByText("Roof")[0]);
+    expect(mockPush).toHaveBeenLastCalledWith("/needs-you");
+  });
+  test("with the lock open no project on Today shows an amount, in its name, its steps or what is next, and none of Money's is there", async () => {
+    await act(async () => void (await unlock(async () => true)));
+    put([
+      shed("a", { t: "Shed for $900", next: "Pay the 4,200 dollar deposit" }),
+      shed("b", { next: undefined, steps: [{ t: "Spend 300 dollars", s: "now" }] }),
+      shed("c", { next: "Call a licensed builder" }),
+      shed("m", { a: "money" }),
+    ]);
+    expect([row("a"), row("b")].map((s) => s.includes("Tap for the details"))).toEqual([true, true]);
+    expect(row("a")).toMatch(/^Shed[A-Z]/);
+    expect(row("c")).toContain("Next: Call a licensed builder");
+    expect([has("big-m") || has("need-thing-m"), /900|4,200|300|Tap for the details\.?Next|Next: Tap/.test(document.body.innerHTML)]).toEqual([false, false]);
+  });
+  test("a project that a question of Cain's stands for, or that is among the dangers, isn't drawn again", async () => {
+    await act(async () => void (await unlock(async () => true)));
+    const link = "https://discord.com/channels/@me/111111111111111111/222222222222222222";
+    const board = { ...toBoard(makeFixture(now)), items: [], waiting: [{ text: "Which wood?", link, posted: now.toISOString(), item: "Q7", offer: null }] } as never;
+    show(null, { board: { board }, life: { ...makeLife(now), things: [shed("a", { row: "Q7" }), shed("b"), shed("c", { who: "cain", next: undefined, by: "2027-01-15", danger: true })] } as Life });
+    expect(screen.queryAllByTestId(/^(need-thing|big|risk|good)-[abc]$/).map((n) => n.getAttribute("data-testid"))).toEqual(["need-thing-b", "risk-c"]);
+  });
+  test("aloud it is how many and when, never a name", () => {
+    expect(tomorrowSay(daysOf([ev("b", at(8, 0, 6), at(9, 0, 6)), ev("f", at(17, 0, 6), at(18, 0, 6))]), now)).toBe("Tomorrow you have two things on your calendar.");
+    expect(tomorrowSay(daysOf([]), now)).toBeNull();
+  });
+  test("his projects stand here once each with their steps, three at most, and a row to Load", () => {
+    // With his move, or with a day close by; Cain's with neither stays on Load.
+    put([shed("a", { when: "now", by: "2027-01-05" }), shed("b"), shed("c", { who: "cain", next: undefined, by: "2027-01-15" }), shed("d", { who: "cain", next: undefined }), shed("e"), shed("f")], daysOf(withDrive));
+    for (const k of "abcdef") expect([k, screen.queryAllByText(`Shed ${k}`).length]).toEqual([k, k === "d" || k === "c" || k === "f" ? 0 : 1]);
+    expect(screen.getByTestId("need-thing-a").textContent).toContain("Pick the wood");
+    expect(before("needs", "projects")).toBe(true);
+    fireEvent.click(screen.getByTestId("to-load"));
+    expect(mockPush).toHaveBeenLastCalledWith("/load");
+    put([shed("c", { who: "cain", next: undefined, by: "2027-01-15" }), shed("d", { who: "cain", next: undefined })]);
+    expect([has("big-c"), has("big-d")]).toEqual([true, false]);
+    put([{ ...shed("a"), steps: undefined }]);
+    expect(has("projects")).toBe(false);
   });
 });

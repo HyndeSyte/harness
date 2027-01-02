@@ -9,6 +9,7 @@
 // for the questions on them (src/asks.ts), and what is opened or said of an item (told).
 import { useSyncExternalStore } from "react";
 import { fromBase64url, RP_ID, SITE_ORIGIN, toBase64url } from "../../shared/answer";
+import { HELD, SHORT, type One } from "./life";
 import { NO_NAME } from "./sums";
 
 export const isLocked = (area: string | null | undefined) => area === "health";
@@ -48,9 +49,33 @@ const isMoney = (i: Words) => i.area === "money";
 const names = (i: Words) => quotes(i.title) || (isMoney(i) && /\b(?!(?:19|20)\d\d\b)\d/.test(i.title));
 export const isHeld = (i: Words) => isKept(i) || isMoney(i) || [i.title, i.status, i.waits, i.done].some(quotes);
 // held: the row says HELD where its reason would be, so it doesn't look like one nobody knows.
-export const HELD = "Details locked";
+export { HELD };
+// The board's own trade words are never shown: a sentence with one is left out.
+const TRADE = /\b(?:[Ss]hip cards?|PRs?|CI|pull requests?)\b/;
+export const plain = (words?: string | null): string | null => (words ?? "").split(/(?<=[.!?])\s+/).filter((s) => !TRADE.test(s)).join(" ").trim() || null;
+export const inWords = (words: string | null | undefined, none = "") => plain(words) ?? (words?.trim() ? "No plain words for it yet" : none);
+// A big project as Today has it: no amount of money, lock open or not. One bare number of three digits is a name's ("Course 360"),
+// unless a word for paying is there.
+const LONE = /(?<![\d,.])\d{3}(?![,.]?\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
+const priced = (s?: string | null, lone = LONE) => quotes(s && !PAYING.test(s) ? s.replace(lone, " ") : s);
+// In an event or a place a bare number is a flight, a room or a street, up to five digits.
+const ROOM = new RegExp(LONE.source.replace("{3}", "{3,5}"), "giu");
+const AMOUNT = /(?:\b(?:for|of|at|to)\s+)?(?:(?:[a-z]{2})?\p{Sc}\s?\d[\d,.]*(?:\s?(?:k|m|grand|hundred|thousand|million|billion))?\b|\b\d[\d,.]*(?:\s?(?:k|m|grand|hundred|thousand|million|billion))?\s?(?:\p{Sc}|(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)\b))/giu;
+// Every word Today draws or says that isn't the site's own goes through here: what it says with no amount in it, or `bare`.
+export function noSum<T extends string | null | undefined>(s: T, bare: string, calendar = false): T | string {
+  const lone = calendar ? ROOM : LONE;
+  if (!s || !priced(s, lone)) return s;
+  const left = s.replace(AMOUNT, " ").replace(/\s+/g, " ").replace(/^(?:[^\p{L}\d]|(?:for|of|at|to)\b)+|[^\p{L}\d]+$/giu, "");
+  return /\d/.test(left) || !/\p{L}{2}/u.test(left) || PAYING.test(left) || priced(left, lone) ? bare : left;
+}
+export const sumless = (t: One): One => {
+  const less = (s: string) => noSum(s, SHORT);
+  const name = noSum(t.t, NO_NAME[t.a]);
+  if (t.mine) t = { ...t, mine: less(t.mine) };
+  return { ...t, t: name, choice: t.choice && { ...t.choice, q: priced(t.choice.q) ? name : t.choice.q }, next: t.next && less(t.next), whom: priced(t.whom) ? undefined : t.whom, steps: t.steps?.map((s) => ({ ...s, t: less(s.t) })) };
+};
 export function told(i: Words, open: boolean): { title: string; status: string | null; waits: string | null; held: boolean } {
-  if (open || !isHeld(i)) return { title: i.title, status: i.status ?? null, waits: i.waits?.trim() || null, held: false };
+  if (open || !isHeld(i)) return { title: i.title, status: plain(i.status), waits: inWords(i.waits) || null, held: false };
   const bare = (NO_NAME as Record<string, string>)[i.area] ?? "Something locked";
   return { title: isKept(i) || names(i) ? bare : i.title, status: null, waits: null, held: true };
 }

@@ -33,19 +33,20 @@ function Turn({ t, today }: { t: One; today: string }) {
   );
 }
 
-export function BigOnes({ things, today, two, onThing }: { things: readonly One[]; today: string; two?: boolean; onThing: (t: One) => void }) {
+// as: one of them alone, in the place of a row that needs him, with that row's words and lines.
+export function BigOnes({ things, today, two, onThing, as }: { things: readonly One[]; today: string; two?: boolean; onThing: (t: One) => void; as?: { id: string; name: string; under: string; end: boolean } }) {
   const look = useLook();
-  const big = bigOnes(things, today);
+  const big = as ? things : bigOnes(things, today);
   if (!big.length) return null;
   const half = two ? Math.ceil(big.length / 2) : big.length;
   const one = (t: One, i: number) => {
     const next = nextSay(t, today);
     const moved = turnOf(t, today) === "waits" ? movedLine(t, today) : null;
     return (
-      <Press key={t.k} onPress={() => onThing(t)} label={[t.t, stepSay(t, today), next, moved].filter(Boolean).join(". ")} style={[styles.one, i ? { borderTopWidth: 1, borderColor: look.line } : null]} testID={`big-${t.k}`}>
+      <Press key={t.k} onPress={() => onThing(t)} label={[as?.name ?? t.t, as?.under, stepSay(t, today), next, moved].filter(Boolean).join(". ")} style={[styles.one, { borderColor: look.line, borderTopWidth: i ? 1 : 0, borderBottomWidth: as && !as.end ? 1 : 0 }]} testID={as?.id ?? `big-${t.k}`}>
         <View style={styles.name}>
           <Say as="ask" style={styles.title}>
-            {t.t}
+            {as?.name ?? t.t}
           </Say>
           <Turn t={t} today={today} />
         </View>
@@ -59,6 +60,11 @@ export function BigOnes({ things, today, two, onThing }: { things: readonly One[
             {placeSay(t)}
           </Say>
         </View>
+        {as?.under ? (
+          <Say as="quiet" color={look.mute}>
+            {as.under}
+          </Say>
+        ) : null}
         {next ? (
           <Say as="quiet" color={look.mute}>
             {next}
@@ -72,6 +78,7 @@ export function BigOnes({ things, today, two, onThing }: { things: readonly One[
       </Press>
     );
   };
+  if (as) return one(big[0], 0);
   return (
     <View style={styles.big} testID="big">
       <Say as="head" role="heading" aria-level={2}>

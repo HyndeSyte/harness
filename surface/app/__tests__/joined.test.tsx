@@ -203,12 +203,14 @@ test.each(["shut", "open"] as const)("one list, seven pages, %s: each gives the 
     const lines = Object.entries(pages).flatMap(([p, { seen, heard: h }]) => [...new Set([...seen, ...h])].filter((s) => /health|private|pill|bill|about money/i.test(s)).map((s) => `${p}: ${s}`)).sort();
     expect(lines).toEqual([
       "Cain: Something private needs a look",
+      "Cain: Something private needs a look, Details locked",
       "Load: Health and fitness",
       "Load: Health and fitness, locked",
       "Load: Something about money",
       "Load: Something about money, By Friday",
       "Load: Something about money, by Friday",
       "Needs you: Something private needs a look",
+      "Needs you: Something private needs a look, Details locked",
       "Plan: Health and fitness",
       "Plan: Health and fitness, On its own page",
       "Plan: Health's regular jobs are never listed here. They are on its own page.",
@@ -216,6 +218,7 @@ test.each(["shut", "open"] as const)("one list, seven pages, %s: each gives the 
       "Plan: Something about money, Friday",
       "Plan: Two places look free for three hours, but Health is locked",
       "Today: Something private needs a look",
+      "Today: Something private needs a look, Details locked",
     ]);
   }
 }, 120_000);

@@ -1,8 +1,8 @@
 // What Today says, worked out from his calendar and what needs him. Pure: the page only draws it. A thing the calendar
 // doesn't hold (a drive, a place, a read of work) is said to be missing or left out, never guessed.
 import type { DaysAhead } from "../../shared/calendar";
-import { AGAIN, awayLine, calendarNotice, clash, cut, dayHeading, dayHere, dayOf, entries, isStreet, missing, nextOf, onlyNotes, opens, over, plusDays, stale, stamp, todayAt, whole, type Day, type Entry } from "./calendar";
-import { counted, needTitle, type Need } from "./life";
+import { AGAIN, awayLine, calendarNotice, cap, clash, cut, dayHeading, dayHere, dayName, dayOf, entries, eventsOf, isStreet, missing, nextOf, onlyNotes, opens, over, plusDays, stale, stamp, things, times, todayAt, whole, type Day, type Entry } from "./calendar";
+import { counted, needTitle, onDay, type Need } from "./life";
 import { notice, shareLine, type NoticeAction } from "./model";
 import { clock, longDate, madeWhen } from "./time";
 
@@ -16,6 +16,7 @@ export interface Sky {
   day: Day | null; // today, when this copy can be trusted about it
   empty: boolean; // all three calendars were read, and none has anything of his today, work included
   gaps: string[]; // what may be missing
+  named?: string[]; // the events the title names
 }
 
 const line = (...s: (string | false | null | undefined)[]) => s.filter(Boolean).join(" ");
@@ -58,6 +59,8 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
   const next = nextOf(day, now);
   const t = now.getTime();
   const gaps = missing(days, now);
+  const named = (...of: (Entry | null | undefined)[]) => of.flatMap((e) => (e && opens(e) && cut(e.title) === e.title ? [e.k] : []));
+  bare.named = named(next);
   const held = { asks: false, day, next, gaps, empty: !next && !gaps.length && !day.blocked && !day.list.some((e) => e.his) };
   const lead = line(date, away && `${away}.`);
   if (!next) {
@@ -68,6 +71,7 @@ export function skyOf(days: DaysAhead | null, needs: readonly Need[], known: boo
     // With only all-day notes on today, the next real thing leads.
     const ahead = then && onlyNotes(day, now) ? then : null;
     const finding = ahead ?? said;
+    bare.named = named(first, day.list.find((e) => said === `All day: ${e.title}`));
     return { ...bare, ...held, finding, sub: line(lead, ahead ? `${said}.` : then && `${then}.`), aloud: gaps.length ? "Nothing more to be at today on the calendars that were read." : day.list.length ? "Nothing more to be at today." : `${finding}.` };
   }
   // The next drive after this one, when there is one.
@@ -93,6 +97,27 @@ export function spoken(sky: Sky, needs: readonly Need[], shown: number, known: b
   const said = needs.slice(0, shown).flatMap((n) => (n.aloud ? [/[.?!]$/.test(n.aloud) ? n.aloud : `${n.aloud}.`] : []));
   const same = said.filter((s, i) => said.indexOf(s) === i);
   return line(note, ...sky.gaps, sky.aloud, unchecked, (!unchecked || !!count) && `${needsHead(count, known, !unchecked)}.`, !!more && shareLine(more, count), ...same, same.length < needs.length && "The rest is on the screen.");
+}
+
+// Each on the day it begins, so a trip he is on is none of them.
+const begins = (d: Day) => eventsOf(d).filter((e) => e.from >= d.from && e.from < d.to);
+// The next five, less those on the page already (`on`).
+export function aheadOf(days: DaysAhead, now: Date, on = new Set<string>()) {
+  const [all, today, away] = [entries(days), todayAt(days, now), awayLine(days, now)];
+  const out: { day: string; name: string; rows: { e: Entry; when: string }[] }[] = [];
+  for (let n = 1, left = stale(days, now) ? 0 : 5; left > 0; n++) {
+    const d = dayOf(days, all, plusDays(today, n), now);
+    if (!d) break;
+    const rows = begins(d).filter((e) => !on.has(e.k)).slice(0, left).map((e) => ({ e, when: times(e, d).filter(Boolean).join(" ") }));
+    if (rows.length) out.push({ day: d.day, name: away ? dayName(d.day, true) : cap(onDay(d.day, today)), rows });
+    left -= rows.length;
+  }
+  return out;
+}
+export function tomorrowSay(days: DaysAhead, now: Date): string | null {
+  const d = stale(days, now) || awayLine(days, now) ? null : dayOf(days, entries(days), plusDays(todayAt(days, now), 1), now);
+  const n = d ? begins(d).length : 0;
+  return n ? `Tomorrow you have ${things(n)} on your calendar.` : null;
 }
 
 // --- the day strip -----------------------------------------------------------------------------------------------

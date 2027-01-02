@@ -1051,7 +1051,9 @@ counts for as many as it stands for, so the count at the top is the same shut an
 the one button that opens them. "Nothing needs you" is said only when Cain's questions, his list and his mail were all checked
 and none is over a day old; otherwise the page names the ones that weren't. A copy of the calendar over a day old says nothing about today. An
 empty day is said only when every calendar was read. Read out uses only a voice kept on the device, has no button where there is none, and leaves out money, health
-and every event's name, since a name may be a doctor's. The page that was here is now what Cain is doing, at `/cain`.
+and every event's name, since a name may be a doctor's. Tomorrow's events are read as a count.
+"Coming up" is the next five events, his and Family's (`aheadOf`).
+Up to three big projects with his move or a day within two weeks have Load's steps, no amounts (`sumless`) and none of Money's. Nothing is drawn twice. The page that was here is now what Cain is doing, at `/cain`.
 
 ### Load
 
@@ -1128,7 +1130,7 @@ goes by the mark alone. No code reads his words to look for an amount.
   the day alone, with no "Decide by".
 - **What is short takes no tap** but the one that opens it. That is asked where the button is drawn and again as he taps.
 - **Today, Load and the house page stay short after it opened**, and so does what is read aloud. A row there opens the thing's own
-  sheet, which has the rest. Load's big projects alone are drawn whole there; while it is shut the locked line stands where
+  sheet, which has the rest. Load's big projects, and Today's but for amounts, are drawn whole there; while it is shut the locked line stands where
   one is missing, and all that is known of it is that it has steps. The money page, a part's page, what is set aside, a decision and a sheet have all of it while it is open.
 - **On Today a mail says who it is from and what it waits for**. Its words are on the Mail page.
 

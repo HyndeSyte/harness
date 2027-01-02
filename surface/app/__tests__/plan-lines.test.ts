@@ -15,7 +15,7 @@ const cal = (events: DayEvent[] = [], over: Partial<DaysAhead> = {}): DaysAhead 
 const places = (d: DaysAhead, need = 3, live: Date | null = now) => weekPlaces(d, entries(d), busyOf(d, entries(d)), need, live, now);
 const on = (d: DaysAhead, day: string, need = 3, live: Date | null = now) => places(d, need, live).find((x) => x.day.day === day)!.slots.map((s) => [(s.from - Date.parse(`${day}T05:00:00Z`)) / 3_600_000, (s.to - Date.parse(`${day}T05:00:00Z`)) / 3_600_000, s.why]);
 const [SAT, MON] = ["2027-01-09", "2027-01-11"];
-const known: Doubt = { loose: 0, hid: 0, old: false, more: 0, shut: false, late: false, zone: false };
+const known: Doubt = { loose: 0, old: false, more: 0, shut: false, late: false, zone: false };
 const head = (week: Parameters<typeof placesHead>[0], need: number, doubt: Partial<Doubt> = {}) => placesHead(week, need, { ...known, ...doubt });
 const thing = (t: string, over: Partial<One> = {}): One => ({ k: t, t, a: "farm", who: "me", when: "week", ...over });
 
@@ -148,11 +148,22 @@ describe("where hours could go", () => {
   test("while a regular job has no hours no place is called good or sure, and the headline says what isn't counted", () => {
     const week = places(cal());
     expect(head(week, 3, { loose: 21 })).toEqual({ finding: "Two places look free for three hours, but 21 regular jobs have no hours yet", sub: expect.stringMatching(/^\w+ more might work\.$/) });
-    expect([head(week, 3, { hid: 2 }).finding, isFirm({ ...known, hid: 2 })]).toEqual(["Two places look free for three hours, but a locked thing may be in the way", false]);
     expect(head(places(cal(), 3, null), 3, { loose: 1 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^One regular job has no hours yet\. \w+ might work\.$/) });
     // Without his list, or with something locked, it is never more than that either.
     expect([head(week, 3, { loose: null }).finding, head(week, 3, { shut: true }).finding]).toEqual(["Two places look free for three hours, but your regular jobs aren't known yet", "Two places look free for three hours, but Health is locked"]);
     expect(head(places(cal(), 3, null), 3, { late: true })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^This copy of your calendar is old\. \w+ might work\.$/) });
+  });
+  test("a day with regular jobs that have no hours is no free day: every place on it says so, and the number is one shut and open", () => {
+    const feed = { a: "farm" as const, t: "Feed", how: "daily" };
+    const week = (jobs: Parameters<typeof weekPlaces>[6], loose: number) => weekPlaces(cal(), [], [], 3, now, now, jobs, undefined, { touches: () => false, loose } as never);
+    const whys = (w: ReturnType<typeof week>) => w.filter((d) => [SAT, "2027-01-10"].includes(d.day.day)).map((d) => d.slots[0].why);
+    const TWO = "Nothing is on the calendar then, but two regular jobs have no hours here.";
+    // Both told of, and one of them locked.
+    for (const w of [week([feed, { ...feed, t: "Eggs" }], 2), week([feed, { ...feed, cut: "shut" }], 2)]) {
+      expect(whys(w)).toEqual([TWO, TWO]);
+      expect(head(w, 3, { loose: 2 })).toEqual({ finding: "No sure place for three hours this week", sub: expect.stringMatching(/^Two regular jobs have no hours yet\. \w+ might work\.$/) });
+    }
+    expect(whys(week([{ ...feed, hours: [{ from: "06:00", to: "07:00" }] }], 0))).toEqual([null, null]);
   });
   test("a place is only called good or sure when everything is known, whichever source it is that isn't", () => {
     const job = { a: "farm", t: "Chores", how: "daily" } as const;
