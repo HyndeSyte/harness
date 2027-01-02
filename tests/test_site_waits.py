@@ -14,6 +14,7 @@ pytestmark = pytest.mark.cain_builds
 
 
 def waiting(g, *devs):  # noqa: F811
+    g.m.c.site_guard.believe = lambda: None        # the look in Discord has its own tests (test_site_guard_restore)
     g.m.ledger.unread = {d.id: None for d in devs}
 
 
