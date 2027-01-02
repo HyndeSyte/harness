@@ -25,7 +25,7 @@ from . import approvals, choices, outward, render
 from .cain_relay import SEND_DEADLINE_S
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .chat import ChatError
-from .ledger import Ledger, LedgerError, iso
+from .ledger import Ledger, LedgerBusy, LedgerError, iso
 
 log = logging.getLogger("harness.outbox")
 
@@ -55,8 +55,6 @@ def _plain(text: str) -> str:
 _LINK_REFUSED = re.compile(r"the card names (.+), which it doesn't carry")
 
 END_TRIES = 4      # sends held back by the database alone; then it goes without his site's part
-GONE, BARE = "gone", "bare"    # a send with that part may have arrived; it was given up, so it goes without
-NEVER_LEFT = ("ConnectionRefusedError", "gaierror", "no bot token set")       # the link's own words for a send that can't have
 
 
 def refused_labels(e: ChatError) -> list[str]:
@@ -233,8 +231,6 @@ class Outbox:
         # made (attempt token -> when), so a wall clock step can't lapse a live send or keep a dead one; a mark from
         # another run is taken back at the start anyway, and one with no reading here falls back to the ledger's time.
         self._inflight: dict[str, float] = {}
-        # message -> [END_TRIES used, GONE or BARE or ""]: kept with its row's own retry (_failed), so also over a restart
-        self._unanswered: dict[int, list] = {}
         self._pointers, self._unpointed = True, ""   # whether his site may be owed a pointer (_point), and why one waits
         self.record = None               # 0.29.0: the outward record (outward.py), set at the start; None: none kept
 
@@ -824,7 +820,6 @@ class Outbox:
             text = claimed
         if (self.ledger.now() - written).total_seconds() > MAX_AGE_S:
             with self.ledger.tx() as db:
-                self._answered(row["id"], db)
                 db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=?",
                            ("unsent after 7 days: dropped, never retried as new", row["id"]))
                 self.ledger.event("delivery_expired", {"outbox": row["id"], "kind": row["kind"]}, db=db)
@@ -855,10 +850,6 @@ class Outbox:
                 log.warning("couldn't restart the school-runs card's expiry: %s", type(e).__name__)
         mark = self._mark(row)               # its key in the outward record (0.29.0)
         end = None
-        if row["attempts"] and row["kind"] == "reply" and row["id"] not in self._unanswered:
-            was = self.ledger.get_meta(f"outbox_unanswered:{row['id']}")
-            if was:
-                self._unanswered[row["id"]] = json.loads(was)
         try:
             end = self._end(row)
             # One operation, one id at the link across every retry, though the text may gain its
@@ -873,7 +864,7 @@ class Outbox:
                 return False
             labels = refused_labels(e)
             if not labels:
-                self._failed(row, e, attempt, end)
+                self._failed(row, e, attempt)
                 return False
             if row["kind"] == "quote":
                 # Review round 2 of #115: his words are never cut, so a quote the link refuses isn't sent shortened;
@@ -903,7 +894,7 @@ class Outbox:
             except ChatError as e2:
                 again = refused_labels(e2)
                 if not again or templated:
-                    self._failed(row, e2, attempt, end)
+                    self._failed(row, e2, attempt)
                     return False
                 # Twentieth round: refused a second time (it named a label the first refusal didn't): the fixed
                 # template goes, its buttons kept, never a dead card.
@@ -917,7 +908,7 @@ class Outbox:
                     mid = self._deliver(row["chat_id"], render.fit(self._template(row)), buttons, row["kind"],
                                         self._expires(binds), after=lead, mark=mark, end=end)
                 except ChatError as e3:
-                    self._failed(row, e3, attempt, end)
+                    self._failed(row, e3, attempt)
                     return False
         if row["kind"] == "quote" and not mid:
             self._resend(row, "the link answered with no message id")   # only a real message id confirms a part
@@ -929,9 +920,6 @@ class Outbox:
             db.execute("UPDATE outbox SET state='sent', sent_at=?, message_id=?,"
                        " attempts=attempts+1, last_error=NULL WHERE id=?",
                        (iso(now), mid, row["id"]))
-            if self._answered(row["id"], db) == BARE:            # in one save with the mark that it went
-                self.ledger.set_meta(f"site_change_owed:{row['id']}", "1", db)
-                self._pointers = True
             if row["kind"] == "card":         # its post time, as run time: waiting.expire's age evidence (pull request 185)
                 self.ledger.stamp_card_run_time(job_id=row["job_id"], binds=binds, db=db)
             # A late answer (its lease taken back meanwhile) still counts as evidence the line reached him.
@@ -946,8 +934,7 @@ class Outbox:
                 self.ledger.event("unbindable_message", {"outbox": row["id"]}, db=db)
         if attempt is not None:
             self._inflight.pop(attempt, None)
-        if self._unanswered.pop(row["id"], None):
-            self._point()
+        self._point()
         for b in binds:
             try:
                 if b["type"] == "approval":
@@ -1053,58 +1040,66 @@ class Outbox:
             return []
 
     def _end(self, row) -> dict | None:
-        """The change typed on his site this message says the outcome of (site_change.end), or None. While the
-        database gives no answer it is tried again, END_TRIES times, then goes for Discord alone, and stays so."""
-        if self._unanswered.get(row["id"], [0, ""])[1] == BARE:
-            return None
+        """The change typed on his site this message says the outcome of (site_change.end), or None. Once it has gone, or
+        may have, without his site's part, no later try carries it: the link keeps the first it got. A pointer is of no
+        use without it, so that one waits."""
         try:
             from . import site_change
+            if int(self.ledger.get_meta(f"site_change_owed:{row['id']}") or 0) > END_TRIES:
+                return None
             return site_change.end(self.ledger, row)
         except Exception as e:           # noqa: BLE001: the message goes without it, and is read in Discord
-            if isinstance(e, sqlite3.Error):
-                self._no_answer(row["id"], e, "the outcome for his site couldn't be read yet")
-                self._unanswered[row["id"]][1] = self._unanswered[row["id"]][1] or BARE
+            self._no_answer(row["id"], e, "the outcome for his site couldn't be read yet", without=True,
+                            pointer=row["text"].startswith(site_change.END_LATE))
             log.warning("couldn't tie a message to his site (%s)", type(e).__name__)
             return None
 
-    def _no_answer(self, id: int, e, why: str) -> None:
-        """The database gave no answer about message `id`: put off, until its END_TRIES are used."""
-        tries = self._unanswered.setdefault(id, [0, ""])
-        if tries[0] < END_TRIES:
-            tries[0] += 1
+    def _no_answer(self, id: int, e, why: str, without: bool = False, pointer: bool = False) -> None:
+        """The database gave no answer about message `id`. `site_change_owed` is the one thing kept of it: how often, and
+        over END_TRIES once the message goes `without` his site's part. That is saved before it leaves, so whatever became
+        of any try his site is pointed to it (_point): a word too many, never none. Put off (ChatError) while tries are
+        left, and while this can't be saved."""
+        key = f"site_change_owed:{id}"
+        try:
+            with self.ledger.outbox_tx() as db:
+                n = int(self.ledger.get_meta(key) or 0)
+                waits = pointer or isinstance(e, sqlite3.Error) and n < END_TRIES
+                if (waits or without) and not pointer:
+                    self.ledger.set_meta(key, str(n + 1 if waits else END_TRIES + 1), db)
+        except (sqlite3.Error, LedgerBusy) as e2:
+            raise ChatError(0, why) from e2
+        self._pointers = True
+        if waits:
             raise ChatError(0, why) from e
 
-    def _answered(self, id: int, db) -> str:
-        """Nothing is kept for message `id` from this save on: it went, or never will. How its last send went."""
-        if id not in self._unanswered:
-            return ""
-        db.execute("DELETE FROM meta WHERE key=?", (f"outbox_unanswered:{id}",))
-        return self._unanswered[id][1]
-
     def _point(self) -> None:
-        """His site is pointed to each outcome that went without a word for it (site_change.owed). That it is owed is kept
-        until the pointer is queued, in one save with it: a stop or a failed save loses none. Once after a start, then
+        """His site is pointed to each outcome that went without a word for it (_end, site_change.owed). That it is owed is
+        kept until the pointer is queued, in one save with it: a stop or a failed save loses none. Once after a start, then
         only while one is owed."""
         if not self._pointers or self.ledger.fenced:
             return
         from . import site_change
-        why = ""
+        why, waits = "", False
         try:
-            owed = self.ledger.db.execute("SELECT key FROM meta WHERE key GLOB 'site_change_owed:*'").fetchall()
+            owed = self.ledger.db.execute("SELECT key, value FROM meta WHERE key GLOB 'site_change_owed:*'").fetchall()
         except sqlite3.Error as e:
             owed, why = [], type(e).__name__
-        for key in [r["key"] for r in owed]:
+        for key, n in [(r["key"], int(r["value"])) for r in owed]:
             try:
                 with self.ledger.tx() as db:
                     row = db.execute("SELECT * FROM outbox WHERE id=?", (int(key.split(":")[1]),)).fetchone()
-                    if row is not None:
+                    if row is not None and row["state"] not in ("sent", "dead"):
+                        waits = True                         # not gone yet: pointed to once it has
+                        continue
+                    if row is not None and row["state"] == "sent" and n > END_TRIES:
                         site_change.owed(self.ledger, row, db, self.tz)
                     db.execute("DELETE FROM meta WHERE key=?", (key,))
             except Exception as e:           # noqa: BLE001: it went; his site is pointed to it on a later flush
                 why = type(e).__name__
         if why and why != self._unpointed:
             log.warning("couldn't point his site to a change's outcome yet: %s", why)
-        self._pointers, self._unpointed = bool(why), why
+        self._pointers, self._unpointed = bool(why) or waits, why
+
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
                  expires: str | None = None, op: str | None = None, after=None, mark: str | None = None,
                  end: dict | None = None) -> int:
@@ -1167,8 +1162,7 @@ class Outbox:
             try:
                 lapse["end"] = site_change.end_said(self.ledger, end, text, buttons, lapse.get("site"), self.tz)
             except Exception as e:           # noqa: BLE001: his site is then pointed to the message in Discord
-                if isinstance(e, sqlite3.Error):
-                    self._no_answer(end["n"], e, "the outcome for his site couldn't be worded yet")
+                self._no_answer(end["n"], e, "the outcome for his site couldn't be worded yet")
                 lapse["end"] = {"id": end["id"], "n": end["n"], "text": site_change.END_UNSAID}
                 log.warning("couldn't word a change's outcome for his site (%s)", type(e).__name__)
         if op:
@@ -1189,7 +1183,7 @@ class Outbox:
                 return self.api.send_message(chat_id, _plain(text), buttons, html=False, kind=kind, **lapse)
             raise
 
-    def _failed(self, row, e: ChatError, attempt: str | None = None, end: dict | None = None) -> None:
+    def _failed(self, row, e: ChatError, attempt: str | None = None) -> None:
         if attempt is not None:
             # Round 1 of the successor's review: a plain line's failure is a compare-and-set on its attempt token. One
             # whose lease was taken back meanwhile is stale: its row and mark are left as the newer attempt left them
@@ -1214,11 +1208,7 @@ class Outbox:
             # An outage delays a reply; it never loses one. Only a refusal
             # that will never change (blocked bot, bad request) is final.
             wait = max(e.retry_after or 0, _backoff(attempts))
-            if end and e.code != 429 and e.description not in NEVER_LEFT and not isinstance(e.__cause__, sqlite3.Error):
-                self._unanswered.setdefault(row["id"], [0, ""])[1] = GONE
             with self.ledger.outbox_tx() as db:
-                if row["id"] in self._unanswered:
-                    self.ledger.set_meta(f"outbox_unanswered:{row['id']}", json.dumps(self._unanswered[row["id"]]), db)
                 db.execute("UPDATE outbox SET attempts=?, last_error=?, not_before=?"
                            " WHERE id=?", (attempts, str(e)[:200],
                                            iso(now + timedelta(seconds=wait)), row["id"]))
@@ -1227,9 +1217,7 @@ class Outbox:
         with self.ledger.outbox_tx() as db:
             db.execute("UPDATE outbox SET state='dead', attempts=?, last_error=? WHERE id=?",
                        (attempts, str(e)[:200], row["id"]))
-            self._answered(row["id"], db)
             self.ledger.event("delivery_failed", {"outbox": row["id"], "kind": row["kind"],
                                                   "error": str(e)[:200]}, db=db)
             self._notice(row, "failed", db, attempt=attempt)
-        self._unanswered.pop(row["id"], None)
         log.warning("message %s undeliverable: %s", row["id"], e)

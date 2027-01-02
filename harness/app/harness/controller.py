@@ -51,12 +51,14 @@ from .vault import LABELS, Vault
 
 log = logging.getLogger("harness.controller")
 SITE_TAP_HEALTH = "site|tap line"
-UNREAD_SINCE, UNREAD_SAID, UNREAD_QUIET = "taps_unread_since", "taps_unread_said", timedelta(minutes=15)
+UNREAD_QUIET = timedelta(minutes=15)
 UNREAD = ("Harness hasn't been able to read or save your last taps since {since}. Until it can, what you tap or ask for waits, "
           "here in Discord and on your site. It keeps trying by itself. What can't wait, change in your calendar app.")
 UNWRITTEN = ("Harness hasn't been able to write to its own storage since {since}; it may be full. Until it can, what you "
              "tapped or asked for waits. A new tap it can't keep isn't taken, and you're told so then. It keeps trying by "
              "itself. What can't wait, change in your calendar app.")
+OUTAGES = {UNREAD: "taps_unread", UNWRITTEN: "taps_unwritten"}     # where each keeps when it began (_since) and was last told (_said)
+OUTAGE_KEYS = tuple(k + what for k in OUTAGES.values() for what in ("_since", "_said"))
 
 SETTINGS_TTL_S = 15 * 60
 FRESH_S = 120              # a handed-over message must be this new, or the handover itself
@@ -152,7 +154,7 @@ def family_line(st: dict, tz: ZoneInfo) -> str:
 
 
 class Controller:
-    _unread = True       # whether UNREAD_SINCE may still be kept (_taps_unread)
+    _unread = True       # whether OUTAGE_KEYS may still be kept (_taps_unread)
 
     def __init__(self, *, ledger: Ledger, vault: Vault, api, engines: dict[str, Engine],
                  executor: Executor, base_config: Config,
@@ -706,13 +708,13 @@ class Controller:
             return self._hold_turn()
         if self.handovers is not None and self._unread:      # once after a start or such a turn, not each turn
             try:                                             # one outage ends here: the next is told for itself
-                if self.ledger.get_meta(UNREAD_SINCE) or self.ledger.get_meta(UNREAD_SAID):
+                if any(self.ledger.get_meta(k) for k in OUTAGE_KEYS):
                     with self.ledger.tx() as db:
-                        db.execute("DELETE FROM meta WHERE key IN (?, ?)", (UNREAD_SINCE, UNREAD_SAID))
+                        db.execute("DELETE FROM meta WHERE key IN (?, ?, ?, ?)", OUTAGE_KEYS)
             except (sqlite3.Error, LedgerBusy):              # not over while nothing can be saved, and counted on
                 self._held = UNWRITTEN
                 return self._hold_turn()
-            self.handovers.unread_s, self._held_since, self._held_tick = 0.0, None, None
+            self.handovers.unread_s, self._outages = 0.0, {}
             self._unread, self._unsaid = False, None
         self._replay_taps()
         self._take_handovers()
@@ -782,30 +784,40 @@ class Controller:
     def _taps_unread(self) -> None:
         """A turn on which his last taps can't be read, so nothing he taps or asks is taken. Mostly that ends by itself:
         he hears nothing for UNREAD_QUIET, then once a day. After two hours /health says stuck, and Cain's watch takes it
-        up (handover.UNREAD_STUCK_S). Counted from the first such turn, also over a restart, and in this run also when the
-        database takes or gives nothing."""
-        now, led, self._unread = self.ledger.now(), self.ledger, True
-        self._held_tick = self.__dict__.get("_held_tick") or time.monotonic()
+        up (handover.UNREAD_STUCK_S). That counts from the first such turn; what he hears, from the first turn held for
+        that cause (UNREAD, UNWRITTEN). Both also over a restart, and in this run also by its own clock, whatever the
+        machine's is set to and when the database takes or gives nothing."""
+        now, tick, led, self._unread = self.ledger.now(), time.monotonic(), self.ledger, True
+        runs = self.__dict__.setdefault("_outages", {})      # cause -> [since, its tick, the tick it was last told at]
 
-        def since_(kept):
-            since = datetime.fromisoformat(kept or self.__dict__.get("_held_since") or iso(now))
-            since = min(since, now)                          # the clock was put back
-            self._held_since = iso(since)
-            self.handovers.unread_s = max((now - since).total_seconds(), time.monotonic() - self._held_tick)
-            return since
-        since_(None)
+        def lasted(cause, since=None):
+            run = runs.setdefault(cause, [now, tick, None])
+            run[0] = min(run[0], since or now, now)          # now: the clock was put back
+            return max((now - run[0]).total_seconds(), tick - run[1])
+
+        def count():
+            self.handovers.unread_s = max(lasted(cause) for cause in list(runs))
+        lasted(self._held)
+        count()
         try:
-            kept = led.get_meta(UNREAD_SINCE)
-            since = since_(kept)
-            if kept != iso(since):
-                led.set_meta(UNREAD_SINCE, iso(since))
-            said = led.get_meta(UNREAD_SAID)
-            if self.handovers.unread_s < UNREAD_QUIET.total_seconds() or \
+            kept = {cause: led.get_meta(key + "_since") for cause, key in OUTAGES.items()}
+            for cause, since in kept.items():                # an earlier run's
+                if since:
+                    lasted(cause, datetime.fromisoformat(since))
+            count()
+            own, key, run = lasted(self._held), OUTAGES[self._held], runs[self._held]
+            if kept[self._held] != iso(run[0]):
+                led.set_meta(key + "_since", iso(run[0]))
+            if own < UNREAD_QUIET.total_seconds():
+                return
+            said = led.get_meta(key + "_said") if run[2] is None else None
+            if run[2] is not None and tick - run[2] < 86400 or \
                     said and timedelta(0) <= now - datetime.fromisoformat(said) < timedelta(days=1):
                 return
             with led.tx() as db:
-                self.site_guard._say(self._held.format(since=render.since_words(since, now, self.config.timezone)), "", db)
-                led.set_meta(UNREAD_SAID, iso(now), db)
+                self.site_guard._say(self._held.format(since=render.since_words(run[0], now, self.config.timezone)), "", db)
+                led.set_meta(key + "_said", iso(now), db)
+            run[2] = tick
         except (sqlite3.Error, LedgerBusy) as e:     # a full disk takes neither: /health says it, and the next turn tries
             if self.__dict__.get("_unsaid") != type(e).__name__:
                 self._unsaid = type(e).__name__
