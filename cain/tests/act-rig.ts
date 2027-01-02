@@ -109,9 +109,9 @@ export async function home(things: { id: string }[] = THINGS) {
     return o.things.find((x) => x.k === keyOf(key, id))!;
   };
   const sign = (d: Dev, on: ActOn, id: string, thing = seen(id)) => signAct(d.key, d.id, on, thing, new Date(h.now));
-  const send = async (d: Dev, act: SignedAct) => {
+  const send = async (d: Dev, act: SignedAct | string) => {   // a tap, or words he typed
     const n = randomBytes(16).toString("hex");
-    const m = await sealMessage(d.box, d.id, inbox, { about: null, text: ACT_TEXT, act }, new Date(h.now).toISOString(), n);
+    const m = await sealMessage(d.box, d.id, inbox, typeof act === "string" ? { about: null, text: act } : { about: null, text: ACT_TEXT, act }, new Date(h.now).toISOString(), n);
     h.entries.push({ seq: ++h.seq, received: new Date().toISOString(), body: { kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) } });
     return n;
   };
