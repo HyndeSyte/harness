@@ -44,7 +44,7 @@ from .discord_api import DiscordError, escape
 from .discord_chat import PREFIX as DISCORD_PREFIX, RESUME, STOP
 from .engines import Engine
 from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAborted, iso
-from .mail_dates import gone_on
+from .mail_dates import FAMILY_JOB, gone_on
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
 from .vault import LABELS, Vault
@@ -343,9 +343,9 @@ class Controller:
             return True
         owner = self.config.owner_user_id
 
-        def made(db):
-            """One Apply, one request: saved with its offer and the date's own move, all or nothing."""
-            if button and not gone_on(button[1], db):
+        def made(db, to="family"):
+            """One Apply, one request: saved with its offer, or its refusal ("skipped"), and the date's own move, all or nothing."""
+            if button and not gone_on(button[1], db, to):
                 return None                    # he said it's his since
             job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
                                                  f"{day:%a %b} {day.day}", kind="mail_family", db=db)
@@ -353,6 +353,7 @@ class Controller:
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
             if button:
                 site_guard.carry(self.ledger, job_id, *button, db)
+                self.ledger.set_meta(FAMILY_JOB + button[1], str(job_id), db)
             return self.ledger.job(job_id)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never
         # reaches a calendar any other way (runner._offer puts anything else from mail on a card).

@@ -563,6 +563,39 @@ def requests(m):
 TOO_LONG = "longer than Discord shows in one message"
 
 
+@pytest.mark.parametrize("how", ["refused", "on its way", "on Family", "failed"])
+def test_a_second_tap_hears_what_became_of_the_request_itself(m, monkeypatch, how):
+    key = found(m, what="Bake sale")
+    m.md.run(paused=False)
+    m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+    if how == "refused":
+        monkeypatch.setattr(m.c.runner, "_offer_card", too_long)
+    m.md._send_to_family()
+    if how == "on Family":
+        for _ in range(3):
+            m.c.tick()
+    elif how == "failed":
+        m.ledger.db.execute("UPDATE jobs SET state='failed' WHERE kind='mail_family'")
+    assert m.md.on_choice("mail_dates_family", key) == {
+        "refused": "Left it off Family; nothing was added.", "on its way": "It's already on its way to Family.",
+        "on Family": "It was already added to Family.", "failed": "That one's already settled."}[how]
+    assert family_titles(m).count("Appt: Bake sale") == (how == "on Family") and len(requests(m)) == 1
+
+
+def test_a_date_that_can_never_go_on_family_waits_for_a_chat_to_say_so(m, monkeypatch):
+    key = found(m, what="Bake sale")
+    m.md.run(paused=False)
+    m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+    m.md.to_family = lambda *a: True                                # never a request (effects.ParamError)
+    chat, m.md.chat_id = m.md.chat_id, None
+    m.md._send_to_family()
+    assert state(m, key) == "to_family"
+    m.md.chat_id = chat
+    m.md._send_to_family()
+    m.c.outbox.flush()
+    assert state(m, key) == "skipped" and "can't go on the Family calendar" in m.seen()[-1]
+
+
 def too_long(*a, **k):
     raise runner._CardTooLong
 
@@ -609,14 +642,15 @@ def test_one_apply_is_one_request_at_whichever_save_the_app_stopped(m, monkeypat
             except OSError:
                 cut = True
         made = requests(m)[before:]
-        assert made == (cards if state(m, key) == "family" else []), (stop_at, kept, made)
+        on = "skipped" if long else "family"                        # refused: settled in that save
+        assert made == (cards if state(m, key) == on else []), (stop_at, kept, made)
         ended = m.ledger.db.execute("SELECT COUNT(*) FROM jobs WHERE kind='mail_family' AND state='no_action'").fetchone()[0]
         told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if TOO_LONG in t]
         assert ended == len(told) == (len(requests(m)) if long else 0), (stop_at, kept, told)
         if restart:
             m.c.runner.reconcile_after_restart()
         m.md._send_to_family()
-        assert requests(m)[before:] == cards and state(m, key) == "family", (stop_at, kept)
+        assert requests(m)[before:] == cards and state(m, key) == on, (stop_at, kept)
         told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox")]
         assert not [t for t in told if "Nothing was done" in t or "couldn't finish" in t], told
         walked, rounds = walked + cut, rounds + 1
@@ -871,7 +905,7 @@ def test_a_second_tap_after_leave_it_reports_it_left(m):
     key = found(m, what="Bake sale")
     card_out(m)
     assert m.md.on_choice("mail_dates_skip", key).startswith("Left it:")
-    assert m.md.on_choice("mail_dates_family", key) == "That one's already settled."
+    assert m.md.on_choice("mail_dates_family", key) == "Left it off Family; nothing was added."
     cid = mail_cards(m)[0]
     assert m.md.on_words(cid, "add it") == ("not a change", NOT_CURRENT)
     m.c.tick()
@@ -977,7 +1011,7 @@ def test_a_card_too_long_with_no_request_yet_is_refused_in_words_never_split(m, 
                 "days": "", "until": "", "location": "", "kind": "", "every": ""} for t in ("Bake sale", "Book fair")]
     d = effects.REGISTRY[effects.CALENDAR_CHANGE]
 
-    def made(db):
+    def made(db, to="family"):
         return m.ledger.job(m.ledger.made_job(OWNER, "From his mail", kind="mail_family", db=db))
     m.c.runner._offer(None, d, d.validate({"changes": changes}), {"source": "mail", "tapped": True}, [], None,
                       may_split=set(), made=made)
