@@ -86,7 +86,7 @@ export const dangerLine = (t: One): string | null => (t.danger && !t.end ? DANGE
 // Only for a thing that is aside. Any other has no such line.
 export const backLine = (t: One, today: string) => (!isAside(t, today) ? null : t.back ? `Back ${onDay(t.back, today)}` : "No date yet");
 // Right after his tap: he did his part, and Cain hasn't read it yet.
-const ON_CAIN = "Waiting on Cain";
+export const ON_CAIN = "Waiting on Cain";
 export const CAIN_HAS = "Cain has it";
 // Whose move it is, with what the move is when the record has it.
 export function moveLine(t: One, today: string): string {

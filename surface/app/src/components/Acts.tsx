@@ -6,10 +6,10 @@ import { createElement, useContext, useRef, useState, type ComponentProps, type 
 import { Platform, StyleSheet, View, type HostInstance, type StyleProp, type ViewStyle } from "react-native";
 import { ACT_WHY, type ActOn } from "../../../shared/act";
 import { canUndo, isUnseen, type Kept, undone, UNSEEN_MAX } from "../act-keep";
-import { afterPick, ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, later, named, noLater, NO_UNDO, OFFER, type Offer, offered, rowOffer, soon, tapLine, wentLine } from "../act-say";
+import { afterPick, ALL_DONE, can, dayNo, DID, FAILED, hasStep, isFresh, later, named, noLater, NO_UNDO, OFFER, type Offer, offered, rowOffer, soon, tapLine, underLine, wentLine } from "../act-say";
 import { type Acts, type Fail, useActs, useSeen } from "../acts";
 import { plusDays } from "../calendar";
-import { CAIN_HAS, holder, moveLine, onDay, type One, stepTurn, turnOf } from "../life";
+import { holder, onDay, type One, stepTurn, turnOf } from "../life";
 import { useThings } from "../life-now";
 import { isLocked, useLock, type State } from "../lock";
 import { useLook } from "../look";
@@ -110,11 +110,7 @@ export function ThingActs({ t, today, choose = false, led, under, around = (all,
     void acts.tap(on, t.k);
   };
   const held = !acts.on || acts.held(t.k);
-  // Where the thing itself says here that Cain has it, a pick's line doesn't say it again.
-  const said = (r: Kept) => {
-    const line = tapLine(r, acts.all, acts.now, today, t, open), end = ` ${CAIN_HAS}.`;
-    return moveLine(t, today) === CAIN_HAS && line.endsWith(end) ? line.slice(0, -end.length) : line;
-  };
+  const said = (r: Kept) => underLine(tapLine(r, acts.all, acts.now, today, t, open), t, today);
   const name = t.t;
   const first = holder(t) === "me" ? "go" : "soft";
   // Two that read the same are told apart by their place in the row of them.

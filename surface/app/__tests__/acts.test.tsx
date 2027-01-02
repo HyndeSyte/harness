@@ -4,7 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Thing } from "../../shared/life";
 import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, type ActOn, actSet } from "../../shared/act";
 import type { Kept } from "../src/act-keep";
-import { afterPick, dayNo, FAILED, isFresh, named, noLater, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine } from "../src/act-say";
+import { afterPick, dayNo, FAILED, isFresh, named, noLater, NOT_TAKEN, NOT_UNDONE, offered, picked, rowOffer, soon, tapLine, underLine } from "../src/act-say";
 
 // His taps as he sees them. The screens run on the sample list with the sample App (src/dev/acts.tsx), which opens the
 // same sealed message a real one gets, so a tap here goes the whole way. Against Cain's own code: cain/tests/site-page-acts.
@@ -27,7 +27,7 @@ import { FontScale } from "../src/components/Text";
 import { ThingSheet } from "../src/components/Thing";
 import { SampleActs } from "../src/dev/acts";
 import { makeLife } from "../src/dev/fixture";
-import { needLine, type One } from "../src/life";
+import { moveLine, needLine, type One } from "../src/life";
 import { LIFE_OFF } from "../src/life-live";
 import * as lifeNow from "../src/life-now";
 import { lockNow, shut, unlock } from "../src/lock";
@@ -125,6 +125,20 @@ describe("what is offered, and how it is said", () => {
     const r = kept({ state: "applied", on: { act: "later", day: "2027-03-15" } });
     expect(tapLine(r, [], 2000, TODAY, thing({ back: "2027-03-15" }))).toMatch(/^Put off\. It comes back /);
     expect(tapLine(r, [], 2000, TODAY, thing({ back: "2027-03-15", by: TODAY }))).toBe("It is back on your list.");
+  });
+  test("under the thing itself, which says whose move it is, a tap's line is only what he did; the two never differ", () => {
+    const cain = { who: "cain" } as const, wrote = { ...cain, next: "Cain works out what comes next." };
+    const both = (on: Partial<Kept["on"]>, t: Partial<One>) => {
+      const line = tapLine(kept({ state: "applied", on: on as Kept["on"] }), [], 2000, TODAY, thing(t), true);
+      return [line, underLine(line, thing(t), TODAY), moveLine(thing(t), TODAY)];
+    };
+    expect(both({ act: "step" }, wrote)).toEqual(["You did that. Cain works out what comes next.", "You did that.", "Waiting on Cain"]);
+    expect(both({ act: "take" }, cain)).toEqual(["Cain has it.", "You gave it to Cain.", "Cain has it"]);
+    expect(both({ act: "back" }, cain)).toEqual(["Brought back. Cain has it.", "Brought back.", "Cain has it"]);
+    // Nothing is said to be in his hands while the thing itself says it waits on him.
+    expect(both({ act: "back" }, wrote).slice(1)).toEqual(["Brought back. It waits on Cain.", "Waiting on Cain"]);
+    expect(both({ act: "pick", pick: "none" }, { ...cain, told: true }).slice(0, 2)).toEqual(["You said none of these. Cain has been told.", "You said none of these."]);
+    expect(both({ act: "step" }, {})[1]).toBe("You did that. It is yours to do now.");
   });
   test("an older tap's line says where the thing is now, once it has moved on since", () => {
     const say = (on: Partial<Kept["on"]>, t: Partial<One>) => tapLine(kept({ state: "applied", on: on as Kept["on"] }), [], 2000, TODAY, thing(t));
@@ -273,7 +287,7 @@ describe("on the pages", () => {
     click("act-step");
     await said("tap-line", ACT_SENDING);
     expect(screen.getByTestId("step").textContent).toContain(t.next);
-    await said("tap-line", "You did that. Cain works out what comes next.");
+    await said("tap-line", "You did that.");
     expect([screen.queryByTestId("act-step"), screen.queryByTestId("act-back"), screen.queryByTestId("step")]).toEqual([null, null, null]);
     expect(screen.getByTestId("thing-move").textContent).toBe("Waiting on Cain");
     click("tap-undo");
@@ -393,7 +407,7 @@ describe("on the pages", () => {
     render(wrap(<ThingSheet k={t.k} />));
     await ready();
     click("act-step");
-    await said("tap-line", "You did that. Cain works out what comes next.");
+    await said("tap-line", "You did that.");
     const line = screen.getByTestId("tap-line");
     click("tap-undo");
     await said("tap-line", "Undone. It is as it was.");
@@ -426,7 +440,7 @@ describe("on the pages", () => {
     click("pick-none");
     await said("tap-line", ACT_SENDING);
     expect([given().match(/none of these|told/i), screen.queryAllByTestId(/^pick-/)]).toEqual([null, []]);
-    await said("tap-line", "You said none of these. Cain has been told.");
+    await said("tap-line", "You said none of these.");
     expect([screen.queryAllByTestId(/^pick-/), !!screen.getByTestId("options")]).toEqual([[], true]);
     expect(screen.getByTestId("decide").textContent).toContain("You said none of theseCain has been told.");
     // Said by the page itself, so not a second time under it.
