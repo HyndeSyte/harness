@@ -256,7 +256,7 @@ export function ActRow({ t, today, last, gone = false, children }: { t: One; tod
   return (
     <View style={under ? [styles.row, { borderColor: look.line, borderBottomWidth: last ? 0 : 1 }] : null} testID={under ? `acted-${t.k}` : undefined}>
       <View style={under ? { flexGrow: 1, flexShrink: 1, flexBasis: WORDS * scale } : null}>{children(last || under, fits === "step")}</View>
-      <View ref={spot} tabIndex={-1} style={under ? styles.side : null}>
+      <View ref={spot} tabIndex={-1} style={under ? [styles.side, gone ? styles.both : null] : null}>
         {waiting ? (
           <Say as="quiet" color={look.mute} style={{ flexShrink: 1 }} testID={`act-${t.k}-line`}>
             {tapLine(waiting, acts.all, acts.now, today, t)}
@@ -341,5 +341,6 @@ const styles = StyleSheet.create({
   other: { marginTop: 14 },
   row: { flexDirection: "row", flexWrap: "wrap", columnGap: 10, minHeight: 56 },
   side: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, alignSelf: "center", maxWidth: "100%", paddingVertical: 5 },
+  both: { paddingVertical: 10 }, // two buttons go under the words on a phone: as far from them as from the line
   bar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingHorizontal: 18, paddingVertical: 8, borderTopWidth: 1 },
 });

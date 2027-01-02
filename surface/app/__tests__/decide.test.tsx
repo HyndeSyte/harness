@@ -136,6 +136,8 @@ test("once he picked, the page leads with that and that it is with Cain, said on
   acts = { ...ACTS_OFF, on: true, held: () => false };
   show(t);
   expect(screen.getByTestId("decide").textContent).toContain("Cain has it. There is no question open here.");
+  // Its name is the title, so the line under it has only the part it is in.
+  expect(screen.getByTestId("decide").textContent!.match(/Winter hay/g)).toHaveLength(1);
   expect(yellow()).toEqual([]);
 });
 test("the colour for pressing is on what is his alone", () => {

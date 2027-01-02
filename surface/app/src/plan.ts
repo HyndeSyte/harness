@@ -209,7 +209,7 @@ export function placesHead(week: readonly PlanDay[], need: number, doubt: Doubt)
       ? `No sure place for ${span} this week`
       : `${Cap(count(sure, "place"))} for ${span} ${isFirm(doubt) ? (sure === 1 ? "is" : "are") : sure === 1 ? "looks" : "look"} ${CLEAR}${not && `, but ${not}`}`,
     sub: [not && !sure && `${Cap(not)}.`, may
-      ? `${Cap(word(may))} ${sure ? "more might" : "might"} work.`
+      ? `${sure ? `${Cap(word(may))} more` : Cap(count(may, "place"))} might work.`
       : sure
         ? ""
         : week.length === 7 && week.every((d) => d.known)

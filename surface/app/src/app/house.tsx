@@ -1,4 +1,5 @@
 import { useRouter } from "expo-router";
+import { useContext } from "react";
 import { StyleSheet, View } from "react-native";
 import { silentAt, type House as Readings, type HouseRead } from "../../../shared/house";
 import { todayAt } from "../calendar";
@@ -11,6 +12,7 @@ import { MoneyFirst } from "../components/Money";
 import { Head, OpenRow, Page, useContent } from "../components/Page";
 import { Press } from "../components/Press";
 import { Say } from "../components/Say";
+import { FontScale } from "../components/Text";
 import { useNow } from "../data";
 import { useGoThing } from "../go";
 import { houseHead, isUnmeasured, offOf, outOf, plugs, rooms, say, series, silentLine, tiles, unitLine, unmeasuredLine, usual, tapped, type Room, type Shown, type Spot, type Tile } from "../house";
@@ -97,6 +99,7 @@ function Glance({ h, now }: { h: Readings; now: Date }) {
 
 function RoomTile({ t, h, now, width, onPress }: { t: Tile; h: Readings; now: Date; width: number; onPress: () => void }) {
   const look = useLook();
+  const tall = 100 * useContext(FontScale) + 68; // a name, its number and two lines, then the line drawn under them: one with less is as tall
   const { temp, humid } = t.spot;
   const speaks = (r?: HouseRead) => (r && !silentAt(h, r, now.getTime()) ? r : null);
   const [warm, damp] = [speaks(temp), speaks(humid)];
@@ -117,7 +120,7 @@ function RoomTile({ t, h, now, width, onPress }: { t: Tile; h: Readings; now: Da
   const trace = temp ?? humid;
   const where = t.room.name === t.spot.name || !(temp || humid) ? null : t.room.name;
   return (
-    <Press onPress={onPress} label={[t.spot.name, where, main, ...lines].filter(Boolean).join(", ")} testID={`tile-${t.spot.name}`} containerStyle={{ width, borderRadius: 16 }} style={[styles.tile, { backgroundColor: look.soft }]}>
+    <Press onPress={onPress} label={[t.spot.name, where, main, ...lines].filter(Boolean).join(", ")} testID={`tile-${t.spot.name}`} containerStyle={{ width, borderRadius: 16 }} style={[styles.tile, { minHeight: tall, backgroundColor: look.soft }]}>
       <Say as="strong">{t.spot.name}</Say>
       {where ? (
         <Say as="small" color={look.mute}>
@@ -130,7 +133,11 @@ function RoomTile({ t, h, now, width, onPress }: { t: Tile; h: Readings; now: Da
           {l}
         </Say>
       ))}
-      {trace ? <Trace s={series(h, trace, "day", now)} width={width - 28} /> : null}
+      {trace ? (
+        <View style={styles.drawn}>
+          <Trace s={series(h, trace, "day", now)} width={width - 28} />
+        </View>
+      ) : null}
     </Press>
   );
 }
@@ -170,5 +177,6 @@ function Open() {
 const styles = StyleSheet.create({
   tiles: { flexDirection: "row", flexWrap: "wrap", gap: GAP },
   tile: { flexGrow: 1, borderRadius: 16, padding: 14 },
+  drawn: { marginTop: "auto" },
   note: { marginTop: 18 },
 });

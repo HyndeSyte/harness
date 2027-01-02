@@ -164,7 +164,7 @@ export default function Today() {
             {d.name}
           </Say>
           {d.rows.map(({ e, when }) => (
-            <OpenRow key={e.k} name={e.title} line={when} label={`${e.title}, ${d.name}, ${when}`} onPress={() => openOn(e)} testID={`ahead-${e.k}`} />
+            <OpenRow key={e.k} name={e.title} line={when.replace(/ (?!to )/g, "\u00a0")} label={`${e.title}, ${d.name}, ${when}`} onPress={() => openOn(e)} testID={`ahead-${e.k}`} />
           ))}
         </View>
       ))}

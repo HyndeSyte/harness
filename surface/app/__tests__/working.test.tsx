@@ -43,7 +43,7 @@ const label = (id: string) => screen.getByTestId(id).getAttribute("aria-label");
 test("one Cain has with a step in the last three days is worked on, on one line: its name and when it last moved", () => {
   show([row("A1", {})]);
   expect(drawn()).toEqual(["sec-working", "row-A1"]);
-  expect([text("row-A1"), label("row-A1")]).toEqual(["Thing A1a day ago", "Thing A1. Last moved a day ago"]);
+  expect([text("row-A1"), label("row-A1")]).toEqual(["Thing A1Moved a day ago", "Thing A1. Last moved a day ago"]);
 });
 
 test("one waiting on a review is under Waiting with that reason, however lately it moved, and is in no other row", () => {
@@ -56,7 +56,7 @@ test("one Cain has that hasn't moved in three days waits, and says so by its tim
   show([row("C1", { last_moved: ago(9), waits: "A test" })]);
   expect(text("empty-working")).toBe("Nothing is being worked on.");
   expect(drawn()).toEqual(["sec-working", "sec-waiting", "row-C1"]);
-  expect(text("row-C1")).toBe("Thing C1A test9 days");
+  expect(text("row-C1")).toBe("Thing C1A testMoved 9 days ago");
 });
 
 test("a board over three hours old is dated beside the heading, with nothing listed too; a newer one is not", () => {
@@ -81,7 +81,7 @@ test("no name and no reason is ever cut short, in the short lists or the opened 
   show(items, { waiting: [{ item: null, title: long, posted: ago(0), link: "https://discord.com/channels/@me/1/2" } as never] });
   expect(cut()).toEqual([]);
   fireEvent.click(screen.getByTestId("more-waiting"));
-  expect(text("row-B5")).toBe(`${long} 5${why} 59 days`);
+  expect(text("row-B5")).toBe(`${long} 5${why} 5Moved 9 days ago`);
   expect(cut()).toEqual([]);
   await act(() => unlock(async () => true));
   expect(cut()).toEqual([]);
@@ -134,7 +134,7 @@ test("five worked on and three waiting are shown; the rest open where they are, 
 test("an old update says when it was true in each heading; no row gives an age as if it were now", () => {
   const items = [row("A1", {}), row("B1", { move: "queued", last_moved: ago(9) }), row("U1", { last_moved: "" })];
   show(items);
-  expect([text("row-A1"), text("row-B1")]).toEqual(["Thing A1a day ago", "Thing B19 days"]);
+  expect([text("row-A1"), text("row-B1")]).toEqual(["Thing A1Moved a day ago", "Thing B1Moved 9 days ago"]);
   cleanup();
   show(items, {}, new Date(now.getTime() + 5 * 86_400_000));
   expect(screen.getAllByRole("heading").map((n) => n.textContent)).toEqual(expect.arrayContaining(["Working on as of Thursday", "Waiting as of Thursday"]));
@@ -211,10 +211,10 @@ describe("the lock over an item's words", () => {
     expect(drawn()).toEqual(["sec-working", "sec-waiting", "row-N1", "more-waiting"]);
     expect(text("more-waiting")).toBe("2 more waiting");
     fireEvent.click(screen.getByTestId("more-waiting"));
-    expect(rows()).toEqual(["NameN1ReasonN19 days", "NameM1Details locked", "Something privateDetails locked"]);
+    expect(rows()).toEqual(["NameN1ReasonN1Moved 9 days ago", "NameM1Details locked", "Something privateDetails locked"]);
     expect(label("row-H1")).toBe("Something private. Details locked");
     await open();
-    expect(rows()).toEqual(["NameN1ReasonN19 days", "NameM1ReasonM1 of $3509 days", "NameH1ReasonH19 days"]);
+    expect(rows()).toEqual(["NameN1ReasonN1Moved 9 days ago", "NameM1ReasonM1 of $350Moved 9 days ago", "NameH1ReasonH1Moved 9 days ago"]);
     expect(screen.queryByTestId("more-waiting")).toBeNull();
   });
   test("in an opened list one held gives its name and that it is locked, never when it moved: opened shut, or locked again", async () => {
@@ -227,7 +227,7 @@ describe("the lock over an item's words", () => {
     };
     shutNow();
     await open();
-    expect([text("row-C1"), text("row-Q1")]).toEqual(["NameC1a day ago", "NameQ1ReasonQ19 days"]);
+    expect([text("row-C1"), text("row-Q1")]).toEqual(["NameC1Moved a day ago", "NameQ1ReasonQ1Moved 9 days ago"]);
     if (screen.queryByTestId("row-Q4") === null) fireEvent.click(screen.getByTestId("more-waiting"));
     act(() => shut());
     for (const id of ["more-being", "more-waiting"]) if (screen.getByTestId(id).getAttribute("aria-expanded") !== "true") fireEvent.click(screen.getByTestId(id));

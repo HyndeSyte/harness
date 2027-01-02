@@ -16,7 +16,7 @@ export function partHead(l: Lane, today: string, joined: readonly string[] = [])
   const [waits, cain, aside] = words(l.waits.length, l.cain.length, l.aside.length);
   const now = l.his.filter((t) => pressing(t, today) || joined.includes(t.k)).length; // as every page counts what needs him
   const parts = [
-    now && now < n ? `${Cap(word(now))} ${now === 1 ? "needs" : "need"} you now.` : null,
+    now && now < n ? `${Cap(word(now))} ${now === 1 ? "needs" : "need"} you.` : null,
     l.waits.length ? `${Cap(waits)} ${l.waits.length === 1 ? "waits" : "wait"} on someone.` : null,
     l.cain.length ? `Cain is moving ${cain}.` : null,
     l.aside.length ? `${Cap(aside)} set aside.` : null,
