@@ -1010,6 +1010,9 @@ class Inbox:
             return []
         with self._lock:
             rows = self._journal_lines(fail)
+        # The records were put back since: what was done before that line isn't (_removals_hold).
+        back = {r["intent"]: n for n, r in enumerate(rows) if "intent" in r and "again" in (r.get("op") or {})}
+        rows = [r for n, r in enumerate(rows) if "committed" not in r or n > back.get(r["committed"], -1)]
         taps: dict[str, dict] = {}
         for r in rows:
             if isinstance(r.get("press"), dict):

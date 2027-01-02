@@ -688,6 +688,13 @@ class Controller:
             self._fence()
             self._fenced_tick()
             return
+        if self.handovers is not None and not self.__dict__.get("_removals_read") and self.ledger.db.execute(
+                "SELECT 1 FROM meta WHERE key LIKE 'site_device:%'").fetchone():
+            self.site_guard._say("Harness can't read your last taps just now, so taps and calendar changes wait. It tries "
+                                 "again by itself. Nothing to do.", f"taps_unread:{self.ledger.now().date()}")
+            self.outbox.flush()
+            self._publish()
+            return self._wait(3)
         self._replay_taps()
         self._take_handovers()
         self._recheck_taps()
@@ -710,16 +717,18 @@ class Controller:
 
     def _removals_hold(self) -> None:
         """Once per start, before anything is written: a device whose "Remove this device" the last run didn't finish
-        counts as off from here on, not from when that tap is taken again (_replay_body)."""
+        counts as off from here on, not from when it is taken again (_replay_body). Until it can be read, no turn."""
         if self.__dict__.get("_removals_read"):
             return
         try:
             rows = self.handovers.journaled(fail=True)
         except OSError:
-            return                                           # one that can't be read now is read next turn
+            return
         for row in rows:
             if self.site_guard.repeats(row, bool(getattr(self, "restored_at_start", False))):
                 self.site_guard.tapped(row["press"])
+                if row["state"] == "committed" and not self.handovers.journal_intent(row["press"], {"again": True}):
+                    return                                   # its records were put back: first that it isn't done
         self._removals_read = True
 
     def _fence(self) -> None:
@@ -812,8 +821,8 @@ class Controller:
 
     def _device_tap(self, h) -> bool:
         """One of site_guard.py's two buttons: no read of the calendar says whether it went, and it is safe to do
-        twice. So it is taken again on CHECK_BACKOFF_S (_recheck_taps) until it is done. He's told once it waits. When is
-        also kept in memory: the journal may be what fails."""
+        twice. So it is taken again on CHECK_BACKOFF_S (_recheck_taps) until it is done. He's told once. When is also
+        kept in memory: the journal may be what fails."""
         if self.handovers is None or not h.journaled or h.press.get("app") == handover.SITE_APP:
             return False
         row = self.handovers.row_for(h.press) or {"press": h.press, "state": "unknown", "checks": 0, "told_check": False}
@@ -827,7 +836,7 @@ class Controller:
         at = self._clock() + self.CHECK_BACKOFF_S[min(n, len(self.CHECK_BACKOFF_S)) - 1]
         tries[key] = (n, at, told, h.press)
         if not self.handovers.journal_check(h.press, n, at, told):
-            log.error("a device button's next try couldn't be written to the tap journal; it's kept in memory too")
+            log.error("a device button's next try couldn't be written to the tap journal: kept in memory")
         return True
 
     def _take_again(self, p: dict, again: bool = False) -> None:
@@ -969,8 +978,8 @@ class Controller:
                 continue
             if self.site_guard.repeats(row, boundary):
                 if self.handovers.key(p) in self.__dict__.get("_device_tries", {}):
-                    continue                # this run has its next try (_recheck_taps)
-                log.warning("a tap about a device that the last run didn't finish is taken again")
+                    continue                # _recheck_taps has it
+                log.warning("a device button the last run didn't finish is taken again")
                 self._take_again(p, again=row["state"] != "not_started" or bool(row["checks"]))
                 continue
             if row["state"] != "unknown" and not self._due(mem.get(self.handovers.key(p)), now):

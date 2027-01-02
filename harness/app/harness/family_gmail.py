@@ -2639,10 +2639,11 @@ class FamilyGmail:
         if address is None or not self.google.configured():
             return
         for key in waiting:
-            gone = lambda: site_guard.undo_gone(self.ledger, key)   # noqa: B023, E731: asked within this turn only
+            no = [""]                          # the last answer, asked right before each write
+            gone = lambda: no.append(site_guard.undo_gone(self.ledger, key)) or no[-1]   # noqa: B023, E731
             if self._drop_legs(address, key, gone):     # nothing is on any more, also when its device went since
                 self.live.drive_cards.removed(key)
-            elif gone():                   # before the first, or between the two: what came off is said
+            elif no[-1]:                   # before the first, or between the two: what came off is said
                 legs = {}
                 for which in ("there", "back"):
                     row = self.ledger.db.execute("SELECT * FROM family_gmail WHERE key=?", (leg_key(key, which),)).fetchone()
