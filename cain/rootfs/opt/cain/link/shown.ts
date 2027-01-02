@@ -15,9 +15,10 @@ export const LATE_MIN = 4;
 export const SILENT_MS = 7 * MIN;
 const AGAIN_MS = 2 * MIN;                          // how long after an answer what it left to tell is told without another
 const OPEN_MIN = 8;                                // how long after its push the site keeps one open at least
+export const HUSH = "Nothing to tell him: a reminder he would miss is told him by itself.";
 const WORDS_MAX = 120;                             // notice.sh cuts at 160
-export const lostLine = (n: number) => `${n} of his reminders ended with no word from any of his devices that it showed ${n === 1 ? "it" : "them"}.`;
-export const ANEW_LINE = "His site's count of reminders that no device of his confirmed began again, so its store was emptied or put back. What it counted since the last answer before that is lost.";
+export const lostLine = (n: number) => `${n} of his reminders ended with no word from any of his devices that it showed ${n === 1 ? "it" : "them"}. ${HUSH}`;
+export const ANEW_LINE = "His site's count of reminders that no device of his confirmed began again, so its store was emptied or put back. What it counted since the last answer before that is lost. " + HUSH;
 
 export interface ShownDeps {
   host: string;
@@ -27,6 +28,7 @@ export interface ShownDeps {
   // Where to look in his calendar, and the minute its event starts: "for 10:30 AM"; "" when no time is known; null: it may be soon.
   say: (at: number, end: number) => [start: number, words: string] | null;
   tell: (words: string) => Promise<boolean>;       // true: one of the two took it
+  told: (at: number) => boolean;                   // he has heard of this one by the message for all causes
   line: (text: string) => void;                    // for Cain
   wrong: (part: string, now: boolean) => void;     // an error of this part's own
   count: { read(): number; write(n: number): void }; // `ended` as last said to Cain, kept over a restart
@@ -76,7 +78,7 @@ export class Shown {
   private heard(a: Unconfirmed): void {
     this.last = this.d.steady(); this.got = true;
     const was = this.open;
-    this.open = new Map(a.open.map((r) => [keyOf(r), { ...r, told: was.get(keyOf(r))?.told ?? false }]));
+    this.open = new Map(a.open.map((r) => [keyOf(r), { ...r, told: was.get(keyOf(r))?.told || this.d.told(r.at) }]));
     this.site = a.now; this.late();                              // before the count, so nothing wrong there keeps one from him
     this.counted(a.ended);
   }

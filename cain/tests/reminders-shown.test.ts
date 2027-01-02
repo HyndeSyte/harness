@@ -92,7 +92,7 @@ test("one called off or moved is not told; nor any with off or in a dry run, whe
   // His choice can't be read: it goes on asking.
   const u = await setup(); await u.give([ev("a", "16:20", 30)]); u.w.state = null; await u.run("15:55"); expect(u.x.told).toEqual(["15:54 for 4:20 PM"]);
   // The site took his on and each answer was lost: it may be on, so it is asked.
-  const q = await setup("off"); await q.give([ev("a", "16:20", 30)]); q.w.lost = true; q.w.state = "on"; await q.run("15:55"); expect(q.x.told).toEqual(["15:54 for 4:20 PM"]);
+  const q = await setup("off"); await q.give([ev("a", "16:20", 30)]); q.w.lost = true; q.w.state = "on"; await q.run("15:55"); expect([q.x.told, q.x.him.map((h) => h.slice(0, 5))]).toEqual([[], ["stuck"]]);   // it was in no list known to be taken: he heard by the other message, and only by that
   const k = await setup(); await k.give([]); await k.run("15:40"); const { asked } = k.w; expect([asked.length >= 9, asked.length <= 11]).toEqual([true, true]);
   // A question that never comes back: no second one beside it, and his list goes on.
   const h = await setup(); await h.give([]); h.w.hang = true; h.w.waits = true; await h.run("15:33"); const n2 = h.w.asked.length; await h.give([ev("a", "16:20", 30)]); await h.run("15:40"); expect([h.w.asked.length - n2, (await remindAt(h.store, h.t.now)) !== null]).toEqual([0, true]);
