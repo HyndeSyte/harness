@@ -50,6 +50,7 @@ class FakeLink:
         self.cards, self.answers, self.edits = {}, [], []
         self.shown_as = {}            # Discord message id -> card id
         self.up = True
+        self.typed_after = lambda message: []
         self._next = 100
 
     def card(self, text, rows, kind, expires=None, op=None, after=None, role=None, ordinary=None, site=None,

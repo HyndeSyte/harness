@@ -1559,9 +1559,9 @@ describe("his tap on his site", () => {
     const deps = (t.site as any).d;
     deps.handTap = async (id: string, user: string) => { asked.push([id, user]); proofs.push(t.site.proof(id)); return answers.length > 1 ? answers.shift()! : answers[0]; };
     deps.link.siteReply = (text: string, to: string, n: string) => t.r.link.siteReply(text, to, n);
-    const say = async (said: any, n = nonce()) => {
-      const m = await sealMessage(d.box, d.id, t.inbox, said, new Date(t.r.t.now).toISOString(), n);
-      t.q.push({ kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) });
+    const say = async (said: any, n = nonce(), by = d) => {
+      const m = await sealMessage(by.box, by.id, t.inbox, said, new Date(t.r.t.now).toISOString(), n);
+      t.q.push({ kind: "message", message: m, sig: await signWithDevice(by.key, messageBytes(m)) });
       await t.site.tick();
       return m;
     };
@@ -1624,6 +1624,23 @@ describe("his tap on his site", () => {
     expect((await ask("cain", typed)).status).toBe(403);
     t.site.remove(t.d.id);
     expect(t.site.from(typed)).toBeNull();
+  });
+
+  test("which devices words were typed on after a message: each typed one later than it, never a tap, no device once that is gone", async () => {
+    const t = await tapped([null]);
+    const other = await device();
+    t.pin(other);
+    await t.say({ about: null, text: "Move the dentist to 4" });
+    const first = t.thread()[0].id;
+    await t.send();
+    await t.say({ about: null, text: "No, at 5" }, undefined, other);
+    expect(t.thread().filter((x: any) => x.from === "you").length).toBe(3);
+    const { linkRoutes } = await import("../rootfs/opt/cain/link/http");
+    const route = linkRoutes({ link: t.r.link, toHarness: async () => true, site: { list: () => [], find: () => ({ status: "", said: "" }), after: (m) => t.site.after(m) } });
+    const ask = async (m: string) => { const url = new URL(`http://link/site-from?m=${m}`); return (await (await route(new Request(url), url, "specialist", "")).json() as any).after; };
+    expect([await ask("1"), await ask(first), await ask(t.thread().at(-1)!.id)]).toEqual([[t.d.id, other.id], [other.id], []]);
+    t.site.remove(other.id);
+    expect(await ask(first)).toEqual([null]);
   });
 
   test("not taken: the App's words come into his talk as the answer", async () => {

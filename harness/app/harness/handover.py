@@ -242,6 +242,9 @@ class Handover:
     told: bool = False                   # /press: he was told once that it waits (fourteenth round)
     intent: bool = False                 # /press: its execution intent is in the journal (seventeenth round)
     held: tuple = ()                     # the device it came from, whose message isn't read yet, and since when it waits here
+    kept: str = ""                       # the row it waits under over a restart (Controller._keep)
+    words: str = ""                      # his message, for the screen before it waits (Controller._keep): never written down
+    device: str = ""                     # the one device its words were typed on, or "" when that isn't known (_whose)
     again: bool = False                  # /press: taken before, and cut off or failed then (site_guard.Guard.press)
     # Cain 0.28.0 review round 2: a site press whose reply went before its outcome (202 after PRESS_WAIT_S) is "late";
     # once it finishes, its result goes to the link by itself (on_late, Inbox.site_late), so the link settles that
@@ -1258,7 +1261,9 @@ def _handler(inbox: Inbox, wait_s: float):
             inbox.submit(h)
             if not h.done.wait(wait_s):
                 return self._reply(202, {"status": "working", "said": (
-                    "Still working on it. The keeper will post the result in the DM.")})
+                    "Still working on it. The keeper will post the result in the DM." if h.kept or h.job or h.kind != "handover" else
+                    "It isn't taken up yet, and a restart of Harness now would lose it. If nothing about it comes in the DM, hand "
+                    "it over again: it isn't done twice.")})
             self._reply(200, h.result)
 
         def _press(self, h: Handover):

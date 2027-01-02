@@ -38,7 +38,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from . import effects, handover, scrub, site_words
-from .cain_relay import LinkError, device_id
+from .cain_relay import device_id
 from .discord_api import DiscordError, components
 from .ledger import ORIGIN, TYPED, LedgerError, iso
 
@@ -210,6 +210,17 @@ def why_button(ledger, kind: str, target: str) -> str:
 def why(ledger, proposal: str) -> str:
     """Before it starts: why the device it came from can't change his calendar now, or ""."""
     return _why(ledger, _by(ledger, proposal))
+
+
+def why_device(ledger, device: str) -> str:
+    """The same for words typed on that device. A pause counts whatever he let it do."""
+    if ledger.get_meta(f"site_pause:{device}") is not None and _devices(ledger)._held(device):
+        return PAUSED
+    return _why(ledger, {"device": device})
+
+
+def never(ledger, device: str) -> bool:
+    return _devices(ledger).never(device)
 
 
 def gone(ledger, proposal: str) -> str:
@@ -414,14 +425,6 @@ class Guard:
     @staticmethod
     def button(device: str) -> list[dict]:
         return components([[(REMOVE_LABEL, OFF + device)]])
-
-    def typed(self, job: str, message: str, link) -> None:
-        """Which device a request was typed on, asked of the link once."""
-        try:
-            device = link.site_from(message)
-        except (LinkError, AttributeError):                  # too old to know, or not there: closed with any device
-            device = None
-        self.ledger.set_meta(f"site_from:{job}", device_id(device))
 
     def _from(self, job: str) -> str:
         return typed_on(self.ledger, job)

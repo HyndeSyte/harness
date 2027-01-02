@@ -220,6 +220,13 @@ class CainLink:
         """The device the words behind this copy were typed on, or None when the link can't tell."""
         return device_id(self._call("GET", f"/site-from?m={quote(str(message_id))}").get("device")) or None
 
+    def typed_after(self, message_id: str) -> list[str]:
+        """The device behind each message typed on his site after this one, "" for one the link can't tell."""
+        got = self._call("GET", f"/site-from?m={quote(str(message_id))}").get("after")
+        if not isinstance(got, list):
+            raise LinkError(0, "the link doesn't say what was typed on his site since")
+        return [device_id(x) for x in got]
+
     def status(self, timeout: float | None = None) -> dict | None:
         """Cain's link's own answer to /health, or None when it doesn't answer. Sent with
         the key: newer links then also say whether their Discord connection is up

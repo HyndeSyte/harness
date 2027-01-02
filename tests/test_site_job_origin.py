@@ -94,25 +94,24 @@ def test_words_typed_on_his_site_follow_their_device_when_no_card_came_between(g
     assert site_guard.why(L, p["id"]) == site_guard.gone(L, p["id"]) == site_guard.REMOVED
 
 
-def test_a_stop_right_after_the_words_were_taken_leaves_them_the_sites(g, monkeypatch):  # noqa: F811
-    """Before which device they were typed on is kept: they are no device's then, and never his words in Discord."""
+@pytest.mark.parametrize("at", ["job_change:", "job_flags:", "site_from:", "job_origin:"])
+def test_a_stop_while_the_words_are_taken_leaves_no_half_of_them(g, monkeypatch, at):  # noqa: F811
+    """The request and where it was typed are one save: none is there after the stop, and handed over again it is the site's."""
     L, real = g.m.ledger, g.m.ledger.set_meta
 
     def stops(key, *a, **kw):
-        if key.startswith("job_flags:"):
+        if key.startswith(at):
             raise OSError("disk full")
         return real(key, *a, **kw)
     monkeypatch.setattr(L, "set_meta", stops)
-    try:
-        g.types("add lunch 12 to 1 today", LUNCH)
-    except OSError:
-        pass
+    assert g.types("add lunch 12 to 1 today", LUNCH)["status"] == "error"
     monkeypatch.setattr(L, "set_meta", real)
-    [job] = [r[0] for r in L.db.execute("SELECT id FROM jobs")]
-    assert L.origin(job) == ledger_mod.TYPED
     restart(g)
     turns(g)
-    assert L.origin(job) == ledger_mod.TYPED and not g.events("Lunch")
+    assert not L.db.execute("SELECT id FROM jobs").fetchone() and not g.events("Lunch")
+    g.m.handover(paired=OWNER, message=g.m.d.hist[0]["id"], change={"changes": [LUNCH]})
+    [job] = [r[0] for r in L.db.execute("SELECT id FROM jobs")]
+    assert L.origin(job) == ledger_mod.TYPED and L.get_meta(f"site_from:{job}") == g.dev.id and not g.events("Lunch")
 
 
 @pytest.mark.parametrize("origin", ["", "site", str(SITE_ID + 5), None])
