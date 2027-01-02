@@ -3662,7 +3662,7 @@ class CalendarChange:
             if told.get(provider) and self.cannot_protect(provider):
                 lines = self._pass_back_lines(provider, db, [pid])
                 if lines:
-                    self._say(db, self.chat_id, job_id,
+                    self._say(db, self.chat_id, {"id": pid, "job_id": job_id},
                               f"<b>Waiting for {provider_name(provider)}</b>, which Harness can't change safely "
                               "for now (the earlier message says why, with Open without protection). Ready to copy "
                               "into the calendar app:\n" + "\n".join(lines))
@@ -3725,7 +3725,7 @@ class CalendarChange:
                         {"effect": effects.CALENDAR_CHANGE, "outcome": "day_passed"}))
                 self.ledger.event("calendar_change_held_dropped", {"proposal": pid}, db=db)
                 lines = [render.change_line(c, self.tz, self.ledger.now()) for c in changes]
-                self._say(db, self.chat_id, p["job_id"],
+                self._say(db, self.chat_id, p,
                           f"<b>Dropped.</b> This waited {self._held_for(held)} for the check after installing, and "
                           f"its day has passed, so it isn't offered again and nothing was changed:\n"
                           + "\n".join(render.escape(x) for x in lines)
@@ -4462,7 +4462,7 @@ class CalendarChange:
                     # offer expired": its plain line saying it ran out (Outbox.EXPIRED) is the only message.
                     self.ledger.event("expired_unshown", {"proposal": p["id"]}, db=db)
                     continue
-                self._say(db, self.chat_id, p["job_id"], "That offer expired, so nothing changed.")
+                self._say(db, self.chat_id, p, "That offer expired, so nothing changed.")
 
     def _never_shown(self, db, pid: str) -> bool:
         """Whether a proposal's card can never have been seen and he is told by its plain line instead: no approval of
@@ -4524,7 +4524,7 @@ class CalendarChange:
                 words = ("<b>That was cut short.</b> A restart stopped it while it was writing, and the "
                          "version before this one kept no record of its writes, so I didn't write it again."
                          + (" Undo puts back what it recorded as written." if landed else ""))
-            self._say(db, self.chat_id, row["job_id"], words, buttons=buttons, binds=binds)
+            self._say(db, self.chat_id, row, words, buttons=buttons, binds=binds)
 
     def _refused(self, p, reason: str, words: str) -> None:
         with self.ledger.tx() as db:
@@ -4535,7 +4535,7 @@ class CalendarChange:
                        (iso(self.ledger.now()), p["id"]))
             self.ledger.transition(p["job_id"], "failed", db=db,
                                    receipt=json.dumps({"reason": reason}))
-            self._say(db, self.chat_id, p["job_id"], words)
+            self._say(db, self.chat_id, p, words)
 
     # -- a change being written: its lease ---------------------------------------------------
     def lease_state(self, proposal_id: str) -> str:
@@ -4738,7 +4738,7 @@ class CalendarChange:
         buttons, binds = self._undo_button(db, p["id"], whole=verdict == "done") if undo else (None, None)
         why = site_change.no_undo(self.ledger, p["id"], verdict == "done", db) if undo and not buttons else ""
         words += f" {why}" if why else " Undo puts back the part that went through." if undo and verdict != "done" else ""
-        self._say(db, self.chat_id, p["job_id"], words, buttons=buttons, binds=binds)
+        self._say(db, self.chat_id, p, words, buttons=buttons, binds=binds)
 
     def in_flight(self, proposal_id: str) -> bool:
         """Approved and not yet settled: being written, or waiting for a read."""
@@ -5108,7 +5108,7 @@ class CalendarChange:
                 {"effect": effects.CALENDAR_CHANGE, "outcome": "done_earlier", "steps": len(adopted)}))
             buttons, binds = self._undo_button(db, p["id"], whole=True)
             why = "" if buttons else site_change.no_undo(self.ledger, p["id"], True, db)
-            self._say(db, self.chat_id, p["job_id"], f"<b>Done after all:</b> {_safe(names)}. Your earlier "
+            self._say(db, self.chat_id, p, f"<b>Done after all:</b> {_safe(names)}. Your earlier "
                       "approval's write went through late, so there was nothing left for this one to do. "
                       + (why or "Undo puts it back."), buttons=buttons, binds=binds)
 
@@ -5507,7 +5507,7 @@ class CalendarChange:
                 # After his Decline, Undo is first and lasts longer than the usual window (DECLINED_UNDO_TTL_S).
                 buttons, binds = (self._undo_button(db, pid, ttl_s=DECLINED_UNDO_TTL_S if declined else UNDO_TTL_S)
                                   if undo else (None, None))
-                self._say(db, self.chat_id, p["job_id"], words, buttons=buttons, binds=binds)
+                self._say(db, self.chat_id, p, words, buttons=buttons, binds=binds)
         if revert:
             self._revert_declined(p, plan, entries)
 
@@ -5545,7 +5545,7 @@ class CalendarChange:
                 words = (head + "the calendar's answer didn't come back, so whether it's off isn't known yet. I'm "
                          "reading it, and the outcome follows.")
             self.ledger.event("calendar_change_declined_revert", {"proposal": pid, "outcome": outcome}, db=db)
-            self._say(db, self.chat_id, p["job_id"], words + (("\n" + asked) if asked else ""),
+            self._say(db, self.chat_id, p, words + (("\n" + asked) if asked else ""),
                       buttons=buttons, binds=binds)
         log.info("calendar change %s: landed after his Decline, taken off again: %s", render.short(pid), outcome)
 
@@ -6247,7 +6247,7 @@ class CalendarChange:
             line = self._unprotected_receipt(p["id"], cals)
             if line:
                 lines.append(line)
-            self._say(db, self.chat_id, p["job_id"], "\n".join(lines), buttons=buttons, binds=binds)
+            self._say(db, self.chat_id, p, "\n".join(lines), buttons=buttons, binds=binds)
             if weak:
                 self._weak_fence(db, weak)
         log.info("calendar change job %s: %s, %d of %d part(s) done, %d write(s)",
@@ -6449,7 +6449,7 @@ class CalendarChange:
                     buttons, binds = self._undo_button(db, pid) if undo else (None, None)
                     why = "" if buttons else site_change.no_undo(self.ledger, pid, False, db)
                     minutes = max(1, round(late_read_s(self.ledger) / 60))
-                    self._say(db, self.chat_id, row["job_id"], "<b>Not found:</b> " + "; ".join(
+                    self._say(db, self.chat_id, row, "<b>Not found:</b> " + "; ".join(
                         part["will"] for part in parts) + f". Reads over {minutes} minutes, the last by its own "
                         "id, don't show it on the calendar, so nothing more is said about it and nothing is "
                         "written again. Its event id is kept: if it shows up later, you'll hear."
@@ -6462,7 +6462,7 @@ class CalendarChange:
                 # Not "not done" (fifth round): not seen yet, and read for again.
                 plan["told_not_yet"] = iso(now)
                 minutes = max(1, round((datetime.fromisoformat(rest[0]) - now).total_seconds() / 60))
-                self._say(db, self.chat_id, row["job_id"], "<b>Not seen yet:</b> " + "; ".join(
+                self._say(db, self.chat_id, row, "<b>Not seen yet:</b> " + "; ".join(
                     part["will"] for part in parts) + ". A read two minutes on doesn't show it yet, so I'll read "
                     f"the calendar for it again in about {minutes} minutes. Nothing is written again.")
             self._save_plan(pid, plan, db)
@@ -6479,7 +6479,7 @@ class CalendarChange:
             self.ledger.event("calendar_change_confirmed_later", {"proposal": row["proposal_id"]}, db=db)
             buttons, binds = self._undo_button(db, row["proposal_id"], whole=True) if self.taps_off else (None, None)
             why = site_change.no_undo(self.ledger, row["proposal_id"], True, db) if self.taps_off and not buttons else ""
-            self._say(db, self.chat_id, row["job_id"], "<b>Confirmed.</b> A later read of the calendar "
+            self._say(db, self.chat_id, row, "<b>Confirmed.</b> A later read of the calendar "
                       "shows it as asked: " + "; ".join(part["will"] for part in parts) + "."
                       + (f" {why}" if why else ""), buttons=buttons,
                       binds=binds)
@@ -9428,7 +9428,7 @@ class CalendarChange:
                           or any(r["status"] == "unsure" for r in part["steps"])]
                 what = " or ".join(f"{part['name']} {'was added' if part.get('adds') else 'changed'}"
                                    for part in unsure if part.get("name")) or "that change went through"
-                self._say(db, self.chat_id, row["job_id"], f"I couldn't confirm yet whether {what}; "
+                self._say(db, self.chat_id, row, f"I couldn't confirm yet whether {what}; "
                                                             "I'm still checking.")
 
     def _unconfirmed(self, row, plan: dict, why: str) -> None:
@@ -9849,7 +9849,7 @@ class CalendarChange:
             db.execute("UPDATE calendar_changes SET undo_state='none', settle_json=?, updated_at=? WHERE proposal_id=?",
                        (json.dumps(plan) if plan else "", iso(self.ledger.now()), row["proposal_id"]))
             self.ledger.event(event, {"proposal": row["proposal_id"]}, db=db)
-            self._say(db, self.chat_id, row["job_id"], words)
+            self._say(db, self.chat_id, row, words)
 
     def _reopen(self, row, words: str, tries: str = "", again: bool = True, more: list = (), left: list = (),
                 tail: str = "") -> None:
@@ -9878,7 +9878,7 @@ class CalendarChange:
                 on = sorted({provider_name(st["cal"]) for st in left if st["cal"] in ("gmail", "family")}, reverse=True)
                 words += (f" What's left is on {' and '.join(on)}." if on else "") + (
                     f" Say \"undo that\" to Cain in Discord, and it {tries}." if tries else "")
-            self._say(db, self.chat_id, row["job_id"], words + tail, buttons=buttons, binds=binds)
+            self._say(db, self.chat_id, row, words + tail, buttons=buttons, binds=binds)
 
     @staticmethod
     def _put_back(steps: list) -> list[dict]:
@@ -9896,7 +9896,7 @@ class CalendarChange:
                            (iso(self.ledger.now()), row["proposal_id"]))
                 commands.note_stopped_undo(self.ledger, "calendar_change", row["proposal_id"],
                                            self._undo_words([row]), db)
-                self._say(db, self.chat_id, row["job_id"], STOPPED_UNDO)
+                self._say(db, self.chat_id, row, STOPPED_UNDO)
             return
         with self.ledger.tx() as db:
             db.execute("UPDATE calendar_changes SET undo_state='undoing', updated_at=? WHERE proposal_id=?",
@@ -10067,7 +10067,7 @@ class CalendarChange:
                         db.execute("UPDATE calendar_changes SET undo_state='undone', settle_json=?, updated_at=?"
                                    " WHERE proposal_id=?", (json.dumps(plan) if plan else "", iso(self.ledger.now()),
                                                             row["proposal_id"]))
-                        self._say(db, self.chat_id, row["job_id"], words + told + self._rcw_words())
+                        self._say(db, self.chat_id, row, words + told + self._rcw_words())
                 if unread and not failed:
                     self._undo_not_yet(row, words + told, self._rcw_words())
                 elif failed or amiss:
@@ -10096,7 +10096,7 @@ class CalendarChange:
                 self._carry_versions(db, row, latest)
                 if family_left:
                     words = "<b>Undone on Gmail only.</b>"     # 0.26.3: an ended copy left off Family
-                self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps) + told
+                self._say(db, self.chat_id, row, words + self._runs_rule_words(steps) + told
                           + self._rcw_words())
             return
         if problem == "unknown":
@@ -10299,9 +10299,9 @@ class CalendarChange:
             db.execute("UPDATE calendar_changes SET undo_state='settling', settle_json=?, updated_at=? WHERE"
                        " proposal_id=?", (json.dumps(plan), iso(now), row["proposal_id"]))
             if first or said and tell:
-                self._say(db, self.chat_id, row["job_id"], said + " I'm still checking." + tail)
+                self._say(db, self.chat_id, row, said + " I'm still checking." + tail)
             elif tell:
-                self._say(db, self.chat_id, row["job_id"], f"I couldn't confirm yet whether {self._names(plan)} "
+                self._say(db, self.chat_id, row, f"I couldn't confirm yet whether {self._names(plan)} "
                                                             "went back; I'm still checking.")
 
     def _undo_gone(self) -> str:
@@ -10375,7 +10375,7 @@ class CalendarChange:
                        (iso(self.ledger.now()), row["proposal_id"]))
             label = "Undo both" if len(later) == 1 else f"Undo all {len(later) + 1}"
             buttons, binds = self._undo_button(db, " ".join([row["proposal_id"], *later]), label)
-            self._say(db, self.chat_id, row["job_id"],
+            self._say(db, self.chat_id, row,
                       "<b>Not undone:</b> you asked for another change to that event after this one, "
                       "so that has to be undone too. Nothing changed.", buttons=buttons, binds=binds)
 
@@ -10777,9 +10777,13 @@ class CalendarChange:
         problem = self.ledger.get_meta(PROBLEM)
         return " ".join(parts + ([problem] if problem else []))
 
-    def _say(self, db, chat_id, job_id, text: str, *, buttons=None, binds=None) -> None:
-        self.ledger.enqueue(chat_id=chat_id, kind="reply", job_id=job_id, text=render.fit(text),
-                            buttons=buttons, binds=binds, db=db)
+    def _say(self, db, chat_id, about, text: str, *, buttons=None, binds=None) -> None:
+        """`about`: the change it says the outcome of (its row, or its proposal's), a request's id, or None."""
+        row = about if hasattr(about, "keys") else None
+        oid = self.ledger.enqueue(chat_id=chat_id, kind="reply", job_id=about if row is None else row["job_id"],
+                                  text=render.fit(text), buttons=buttons, binds=binds, db=db)
+        if row is not None:
+            site_change.tie(self.ledger, oid, row["proposal_id" if "proposal_id" in row.keys() else "id"], db)
         self.ledger.release_held(db=db)
 
 

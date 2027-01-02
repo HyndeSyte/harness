@@ -71,6 +71,10 @@ CAIN_UNDOES = ("Say \"undo that\" to Cain in Discord to take back what was writt
 NO_UNDO = ("It can't be undone on your site: only one change to one event, written just as its card showed, can be. "
            + CAIN_UNDOES)
 NO_UNDO_PART = "It can't be undone on your site: not all of it went through. " + CAIN_UNDOES
+END_LONG = "What came of this change is too long to show here. It is on the App's message in Discord."
+END_UNSAID = "What came of this change can't be shown here. It is on the App's message in Discord."
+END_LATE = ("What came of the change you typed on your site is on the App's own message about it in Discord. It couldn't be "
+            "given to your site then.")
 IN_DISCORD = "Its buttons are on this message in Discord."
 END_MAX = 3000                    # characters of one entry his page takes (surface/shared/talk.ts ENTRY_TEXT_MAX)
 
@@ -616,8 +620,8 @@ def offer(ledger, text: str, buttons, tz) -> dict | str | None:
 
 
 def _yes(ledger, column: str, value: str, db=None):
-    """The approval his yes to a change typed on his site was given with, by its proposal ("p.id") or its request
-    ("p.job_id"): the newest, or None."""
+    """The approval his yes to a change typed on his site was given with, by its proposal ("p.id"), its request
+    ("p.job_id") or itself ("a.nonce"): the newest, or None."""
     a = (db or ledger.db).execute(
         "SELECT a.nonce, a.consumed_at, p.id, p.params_json, p.job_id FROM approvals a JOIN proposals p ON "
         f"p.id=a.proposal_id WHERE {column}=? AND p.effect_type=? AND a.outcome='approve' ORDER BY a.consumed_at DESC, "
@@ -713,16 +717,46 @@ def _undo_offer(ledger, text: str, label: str, nonce: str, tz) -> dict | None:
     return {"kind": UNDO, "id": f"{nonce}-{_mark(changes, kept)}", "strings": strings, "answers": [UNDO]}
 
 
+def tie(ledger, oid: int, pid: str, db) -> None:
+    """Keeps with one of this App's messages, as it is queued, the yes it says the outcome of: that change's own, whatever
+    he says yes to before it goes out. "" when he gave none."""
+    p = db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()
+    if p is not None and typed_on_site(ledger, p["job_id"]):
+        a = _yes(ledger, "p.id", pid, db)
+        ledger.set_meta(f"site_change_end:{oid}", a["nonce"] if a is not None else "", db)
+
+
+def owed(ledger, row, db) -> None:
+    """A message went out with no word for his site, the database not saying which change it is of (outbox.END_TRIES): one
+    more follows that points to it, under the same yes. Once, and not when his site has a newer word coming."""
+    tied = ledger.get_meta(f"site_change_end:{row['id']}")
+    if not tied or row["text"] == END_LATE or db.execute(
+            "SELECT 1 FROM outbox o JOIN meta m ON m.key='site_change_end:' || o.id WHERE o.job_id=? AND o.id>? AND m.value=?",
+            (row["job_id"], row["id"], tied)).fetchone():
+        return
+    oid = ledger.enqueue(chat_id=row["chat_id"], kind="reply", job_id=row["job_id"], text=END_LATE, db=db)
+    ledger.set_meta(f"site_change_end:{oid}", tied, db)
+
+
 def end(ledger, row) -> dict | None:
     """For one of this App's own messages as it goes out: the change typed on his site it says the outcome of ("id", the
     card he said yes on), its place ("n", later is newer), and the change in words when it isn't the first (`again`)."""
     if row["kind"] != "reply" or not row["job_id"]:
         return None
-    a = _yes(ledger, "p.job_id", row["job_id"])
+    tied = ledger.get_meta(f"site_change_end:{row['id']}")
+    if tied is not None:
+        a = _yes(ledger, "a.nonce", tied) if tied else None
+    else:                        # about the request, not one change of it: sure only while it has had just the one
+        one = ledger.db.execute(
+            "SELECT COUNT(*) FROM proposals p WHERE p.job_id=? AND p.effect_type=? AND EXISTS(SELECT 1 FROM approvals a "
+            "WHERE a.proposal_id=p.id AND a.outcome='approve')", (row["job_id"], effects.CALENDAR_CHANGE)).fetchone()[0] == 1
+        a = _yes(ledger, "p.job_id", row["job_id"]) if one else None
     if a is None or row["created_at"] < a["consumed_at"]:
         return None
-    again = ledger.db.execute("SELECT 1 FROM outbox WHERE job_id=? AND kind='reply' AND id<? AND created_at>=? LIMIT 1",
-                              (row["job_id"], row["id"], a["consumed_at"])).fetchone() is not None
+    again = ledger.db.execute(
+        "SELECT 1 FROM outbox o LEFT JOIN meta m ON m.key='site_change_end:' || o.id WHERE o.job_id=? AND o.kind='reply' "
+        "AND o.id<? AND o.created_at>=? AND COALESCE(m.value, ?)=? LIMIT 1",
+        (row["job_id"], row["id"], a["consumed_at"], a["nonce"], a["nonce"])).fetchone() is not None
     return {"id": a["nonce"], "n": row["id"], "again": again}
 
 
@@ -737,8 +771,7 @@ def end_said(ledger, got: dict, text: str, buttons, site, tz) -> dict:
     if buttons and not site:
         lines.append(IN_DISCORD)
     said_ = "\n".join(lines)
-    return {"id": got["id"], "n": got["n"], "text": said_ if len(said_) <= END_MAX else
-            "What came of this change is too long to show here. It is on the App's message in Discord."}
+    return {"id": got["id"], "n": got["n"], "text": said_ if len(said_) <= END_MAX else END_LONG}
 
 
 def refusal(ledger, press: dict, signed: bool = False) -> str:
