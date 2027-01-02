@@ -53,7 +53,7 @@ class Dinner:
 class Road:
     def __init__(self, m):
         self.m, self.d, self.dev, self.kind, self.proofs, self.down, self.n = m, Discord(), Device(0x1D0C5), Dinner(), {}, 0, 0
-        for name in ("send", "message", "reactors", "bot_id"):
+        for name in ("send", "message", "reactors", "bot_id", "edit"):
             setattr(m.d, name, getattr(self.d, name))
         m.link.site_proof = self.proof_of
         m.c.site_taps.kinds["dinner"] = self.kind
@@ -92,7 +92,7 @@ class Road:
         self.m.c.tick()
 
     def asked(self):
-        return [x["content"] for x in self.d.sent if x["content"].startswith("This device's ID")]
+        return [x["content"] for x in self.d.sent if x["content"].startswith(("This device's ID", site_words.REPLACED))]
 
     def told(self):
         return [x["content"] for x in self.d.sent if x["content"].startswith("From your site on")]

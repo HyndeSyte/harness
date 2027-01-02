@@ -206,8 +206,9 @@ class Controller:
         self._handover_jobs: dict[str, list] = {}
         # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
         # His signed taps on his site (site_taps.py): a kind of thing he can answer there registers in its `kinds`.
-        self.site_taps = site_taps.Taps(self.ledger, lambda: site_words.Devices(
-            self.ledger, self.discord.api, self.discord.dm, lambda: self.config.owner_user_id), self._site_tap_late)
+        def devices():
+            return site_words.Devices(self.ledger, self.discord.api, self.discord.dm, lambda: self.config.owner_user_id)
+        self.site_taps = site_taps.Taps(self.ledger, devices, self._site_tap_late)
         self.site_taps.kinds[site_change.KIND] = site_change.Change(
             self.ledger, lambda p: self._press_inner(SimpleNamespace(journaled=False), p, signed=True),
             lambda: ZoneInfo(self.config.timezone))
@@ -218,7 +219,7 @@ class Controller:
         self.site_guard = site_guard.Guard(
             self.ledger, lambda: self.config.owner_user_id,
             lambda text, rows: self.discord.api.send(self.discord.dm(), text, rows),
-            lambda card: self.discord_chat.edit_reply_markup(self.config.owner_user_id, card, None))
+            lambda card: self.discord_chat.edit_reply_markup(self.config.owner_user_id, card, None), devices)
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -706,6 +707,11 @@ class Controller:
         if self.handovers is not None and not self.__dict__.get("_removals_read") and self.ledger.db.execute(
                 "SELECT 1 FROM meta WHERE key LIKE 'site_device:%'").fetchone():
             return self._hold_turn()
+        if self.handovers is not None and not self.__dict__.get("_believed"):
+            self._believed = self.site_guard.believed()
+            if not self._believed:
+                self._held = UNREAD
+                return self._hold_turn()
         if self.handovers is not None and self._unread:      # once after a start or such a turn, not each turn
             try:                                             # one outage ends here: the next is told for itself
                 if any(self.ledger.get_meta(k) for k in OUTAGE_KEYS):

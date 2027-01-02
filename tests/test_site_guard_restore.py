@@ -1,0 +1,187 @@
+"""A device he removed stays removed when older records are put back: this App's own, or all of Home Assistant's, where the
+journal of his taps goes back too. Only Discord knows then. Cain's link, Discord, his calendar and his devices are fakes.
+All names, keys and ids are invented."""
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from harness import migrate, site_guard, site_words
+from harness.discord_api import DiscordError
+from fake_caldav import no_network  # noqa: F401  (autouse)
+from test_plain_commands import MOVE_PT
+from test_site_change import DENTIST, LUNCH
+from test_site_guard import adds, g  # noqa: F401
+from test_site_guard_cut_off import Stop
+from test_site_guard_writes import both
+from test_site_press_device import restart
+
+pytestmark = pytest.mark.cain_builds
+
+
+def fails(code):
+    def down(*a, **kw):
+        raise DiscordError(code, "no")
+    return down
+
+
+class Older:
+    """His records as they are now, to be put back later."""
+
+    def __init__(self, g, journal):  # noqa: F811
+        self.g, self.L, self.journal, self.was = g, g.m.ledger, Path(journal), sqlite3.connect(":memory:")
+        self.L.db.backup(self.was)
+        self.events = len(g.events())
+
+    def back(self, own=False):
+        """`own`: this App's own restore, which leaves the journal and says so beside the records."""
+        self.was.backup(self.L.db)
+        if not own:
+            self.journal.unlink(missing_ok=True)
+        elif self.L.path != ":memory:":
+            Path(self.L.path + migrate.TAPS_AGAIN).write_text("{}")
+        self.start()
+
+    def start(self):
+        self.L.pauses_told = False
+        restart(self.g, str(self.journal))
+
+    def turns(self, n=3):
+        for _ in range(n):
+            self.g.turn(5)
+        self.g.m.c.outbox.flush()
+
+    def state(self):
+        return site_guard._devices(self.L)._row(self.g.dev.id).get("state")
+
+
+@pytest.fixture
+def journal(tmp_path):
+    return tmp_path / "taps.jsonl"
+
+
+@pytest.mark.parametrize("own", [True, False])
+@pytest.mark.parametrize("tapped", [True, False])
+def test_a_removed_device_stays_removed_when_older_records_are_put_back(g, journal, own, tapped):  # noqa: F811
+    """`tapped`: the records put back hold a change he had tapped on that device and that wasn't written yet."""
+    g.does(DENTIST)
+    g.types("add lunch 12 to 1 today", LUNCH)
+    site = g.card()["site"]
+    if tapped:
+        g.m.c.calendar_change.run_pending, run = lambda **kw: None, g.m.c.calendar_change.run_pending
+        g.taps(site=site)
+        g.m.c.calendar_change.run_pending = run
+    older = Older(g, journal)
+    g.removes()
+    older.turns()
+    g.m.clock.advance(minutes=5)
+    older.back(own)
+    seen = len(g.m.seen())
+    older.turns()
+    name = f"Chrome on Windows (ID {site_words.code(g.dev.id)})"
+    said = [s for s in g.m.seen()[seen:] if "already off" in s or s.startswith("Removed")]
+    assert said == [f"{name} was already off: it can't change your calendar. The change still waiting for your tap is closed too."]
+    assert g.taps(site=site)["status"] != "sending"
+    g.types("add the game", *adds(9, 1))                         # and a new card takes no tap of it
+    assert g.taps()["status"] == "refused"
+    older.start()
+    older.turns()
+    assert older.state() == "off" and not g.events("Lunch") and len(g.events()) == older.events
+    assert sum("already off" in s for s in g.m.seen()[seen:]) == 1     # once, also over the next start
+
+
+def test_a_change_half_written_in_the_older_records_is_put_back_not_finished(g, journal):  # noqa: F811
+    """The backup is from between two writes of a change tapped on the device he removed later."""
+    g.does(DENTIST)
+    cc, got, was = g.m.c.calendar_change, [], both(g)
+    step = cc._run_step
+
+    def then_gone(*a, **kw):
+        out = step(*a, **kw)
+        if not got:
+            got.append(Older(g, journal))
+            raise Stop
+        return out
+    cc._run_step = then_gone
+    with pytest.raises(Stop):
+        g.does(MOVE_PT)
+    cc._run_step, older = step, got[0]
+    older.start()
+    g.removes()
+    older.turns()
+    older.back()
+    wrote, c = [], g.m.c.calendar_change
+    c._run_step = lambda *a, step=c._run_step, **kw: wrote.append(step(*a, **kw)[0]) or ("failed", None, None)
+    older.turns()
+    for _ in range(4):
+        g.turn(70)
+    g.m.c.outbox.flush()
+    assert older.state() == "off" and wrote == ["failed"], wrote
+    assert both(g) == was
+    [said] = [s for s in g.m.seen() if "put it back" in s]
+    assert "Not done" in said and site_guard.REMOVED in said
+
+
+
+def test_nothing_is_written_for_a_device_until_its_message_is_read(g, journal):  # noqa: F811
+    g.does(DENTIST)
+    older = Older(g, journal)
+    older.start()                                                # an ordinary start, with Discord not to be read yet
+    ran, c = [], g.m.c
+    for name in ("_replay_taps", "_take_handovers", "_work"):
+        setattr(c, name, lambda f=getattr(c, name), n=name: ran.append(n) or f())
+    g.m.d.message, real = fails(0), g.m.d.message
+    older.turns()
+    assert not ran and older.state() == "listed"
+    g.m.d.message = real
+    older.turns()
+    assert len(ran) >= 9 and older.state() == "listed"           # his good device goes on by itself
+    reads, g.m.d.message = [], lambda *a: reads.append(a) or real(*a)
+    older.turns()
+    assert not reads                                             # once per start, not each turn
+
+
+def test_a_message_that_can_never_be_read_counts_for_nothing_and_holds_up_no_one(g, journal):  # noqa: F811
+    g.does(DENTIST)
+    older = Older(g, journal)
+    older.start()
+    g.m.d.message, real = fails(403), g.m.d.message
+    older.turns(1)
+    g.m.d.message = real
+    assert older.state() == "asked"
+    asked = len(g.asked())
+    g.types("add lunch 12 to 1 today", LUNCH)
+    g.taps()
+    assert len(g.asked()) == asked + 1 and not g.events("Lunch")
+
+
+def test_the_mark_in_discord_is_tried_until_it_is_there_and_he_hears_once(g, journal):  # noqa: F811
+    g.does(DENTIST)
+    older = Older(g, journal)
+    g.m.d.edit, real = fails(503), g.m.d.edit
+    seen = len(g.m.seen())
+    g.removes()
+    older.turns()
+    assert older.state() == "off" and sum(s.startswith("Removed. ") for s in g.m.seen()[seen:]) == 1
+    older.start()
+    g.m.d.edit = real
+    g.m.clock.advance(minutes=2)
+    older.turns()
+    assert g.d.sent[0]["content"] == site_words.removed_text(g.dev.id)
+    assert "closing" not in site_guard._devices(older.L)._row(g.dev.id)
+    assert sum("Removed. " in s or "already off" in s for s in g.m.seen()[seen:]) == 1
+
+
+def test_records_from_before_the_device_was_known_ask_him_anew(g, journal):  # noqa: F811
+    older = Older(g, journal)
+    older.was.execute("DELETE FROM meta WHERE key LIKE 'site_%' AND key LIKE ?", (f"%{g.dev.id}%",))
+    older.was.commit()
+    g.does(DENTIST)
+    g.removes()
+    older.back()
+    g.m.clock.advance(minutes=20)
+    before = len(g.events())
+    g.types("add lunch 12 to 1 today", LUNCH)
+    g.taps()
+    older.turns()
+    assert len(g.asked()) == 1 and len(g.events()) == before     # his old thumbs up, still there, counts for nothing
