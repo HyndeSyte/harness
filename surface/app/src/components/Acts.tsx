@@ -130,7 +130,7 @@ export function ThingActs({ t, today, choose = false, led, under }: { t: One; to
                 <Button key={`${i} ${o.t}`} name={called(i)} label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} expanded={o.day && days === i} onPress={() => (o.day ? setDays(days === i ? null : i) : go({ act: "pick", pick: String(i) }))} testID={`pick-${i}`} />
               ))}
               <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" />
-              {typeof days === "number" && picks[days]?.day ? <Days key={days} ask={`${called(days)}: which day?`} t={t} today={today} on={(day) => ({ act: "pick", pick: String(days), day })} go={go} /> : null}
+              {typeof days === "number" && picks[days]?.day && holder(t) !== "wait" ? <Days key={days} ask={`${called(days)}: which day?`} t={t} today={today} on={(day) => ({ act: "pick", pick: String(days), day })} go={go} /> : null}
             </View>
           ) : null}
           <View style={styles.acts}>

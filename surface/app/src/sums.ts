@@ -36,23 +36,25 @@ export const NO_NAME: Record<AreaId, string> = {
 // Its name may be read and the list holds nothing more of it, so there is nothing for the lock to open.
 const MORE = ["whom", "about", "next", "mine", "can", "where", "cost", "time", "ends", "choice", "steps", "from"] as const satisfies readonly (keyof One)[];
 const isBare = (t: One) => t.shows === "name" && MORE.every((f) => t[f] === undefined);
-/** Held back here with something behind it: what a page counts as locked. */
-export const isShut = (t: One) => t.cut === "shut" && !t.bare;
-/** Opening the lock changes what he can do with it here: all of it may be in sight, and still no tap is taken on it. */
-export const isHeld = (t: One) => t.cut === "shut";
+/** What a page counts as locked: no tap is taken on it here. Whether anything more is behind it is never told. */
+export const isShut = (t: One) => t.cut === "shut";
 const isOwn = (a: AreaId, cut: Cut) => a === "health" || (a === "money" && cut === "shut");
 // Shut, a thing has one day at most, the next it has (nextDay), and nothing tells whether a choice or a last day set it. One gone by
 // before it still puts the thing among what is for now, open or shut, and still brings it back from aside. A page's list always gives
 // today (src/life-now.ts); without it the day is the one that binds, gone by or not.
 export function hidden(t: One, cut: Cut = "shut", today?: string): One {
   const own = isOwn(t.a, cut);
-  if (t.shows === "all" && !own) return t;
+  if (t.shows === "all" && !own) {
+    // Where he finds it is for the open lock alone, so no page is handed it before.
+    const { where, ...rest } = t;
+    return where && cut === "shut" ? { ...rest, placed: true } : t;
+  }
   const { k, a, row, when, back, moved, on, end, ended, danger } = t;
   const short = { ...t, choice: undefined, decideBy: isDay(t.choice?.safe) ? t.choice.safe : undefined };
   const bind = cut === "shut" ? bindDay(short) : null, next = bind && today ? nextDay(short, today) : bind, gone = !!today && bind !== next && bind! < today;
   const days = next ? { by: next } : { by: t.by, guess: t.guess, decideBy: cut === "shut" ? undefined : short.decideBy };
   // Whose it is is settled here, while what settles it is still on the thing: shut and open, every page counts the same.
-  return { k, t: t.shows === "name" && !own ? t.t : NO_NAME[a], a, who: holder(t), row, when: gone ? "now" : when, ...days, back: gone ? undefined : back, moved, on, end, ended, danger, told: (cut === "open" && t.told === true) || undefined, bare: (!own && isBare(t)) || undefined, cut };
+  return { k, t: t.shows === "name" && !own ? t.t : NO_NAME[a], a, who: holder(t), row, when: gone ? "now" : when, ...days, back: gone ? undefined : back, moved, on, end, ended, danger, told: (cut === "open" && t.told === true) || undefined, bare: (cut === "open" && !own && isBare(t)) || undefined, cut };
 }
 // What could hurt someone and isn't asked of him above: who has it now. It is said and never counted, since it isn't his move.
 // Of health and money neither its name nor who it waits on is said here, whatever its mark says. Health's are one row, with

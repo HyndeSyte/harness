@@ -7,7 +7,7 @@ import { AsksPage } from "../components/Asks";
 import { Head, LineRow, OpenRow } from "../components/Page";
 import { Say } from "../components/Say";
 import { useGoThing } from "../go";
-import { byTime, isOpen, lanes, thingLine, type One } from "../life";
+import { byTime, dangerLine, firstFew, isOpen, lanes, thingLine, type One } from "../life";
 import { useThings } from "../life-now";
 import { HELD, isHeld, told, useLock } from "../lock";
 import { useLook } from "../look";
@@ -101,8 +101,9 @@ function FromList({ things, today, board, now }: { things: readonly One[]; today
   const working = loose(on.working, (t) => here.has(t));
   const unknown = loose(on.unknown, isOpen).length;
   const at = board && motionAsOf(board, now);
-  const some = (name: string, all: One[], items: Item[], most: number, id: string, none: string | null) =>
-    all.length || items.length || none ? (
+  const some = (name: string, all: One[], items: Item[], most: number, id: string, none: string | null) => {
+    const few = firstFew(byTime(all, today).flatMap((g) => g.things), most, dangerLine), more = all.length - few.length;
+    return all.length || items.length || none ? (
       <View testID={`list-${id}`}>
         <Head>{name}</Head>
         {all.length || items.length ? null : (
@@ -110,18 +111,20 @@ function FromList({ things, today, board, now }: { things: readonly One[]; today
             {none}
           </Say>
         )}
-        {byTime(all, today).flatMap((g) => g.things).slice(0, most).map((t) => (
+        {few.map((t) => (
           <OpenRow key={t.k} name={t.t} under={thingLine(t, today)} onPress={() => goThing(t)} testID={`list-${t.k}`} />
         ))}
-        {all.length > most ? <OpenRow name={`${cap(word(all.length - most))} more`} last onPress={() => router.push("/load")} testID={`list-${id}-more`} /> : null}
+        {more ? <OpenRow name={`${cap(word(more))} more`} last onPress={() => router.push("/load")} testID={`list-${id}-more`} /> : null}
         {board ? (
-          <Lines items={items} most={Math.max(0, most - all.length)} what={none ? "being worked on" : "waiting"} row={(i, waits) => ({ words: !none && waitKnown(board, i) ? waits : null, time: at ?? (none ? agoOf(board, i) : idleFor(board, i)) })} board={board} now={now} />
+          <Lines items={items} most={Math.max(0, most - few.length)} what={none ? "being worked on" : "waiting"} row={(i, waits) => ({ words: !none && waitKnown(board, i) ? waits : null, time: at ?? (none ? agoOf(board, i) : idleFor(board, i)) })} board={board} now={now} />
         ) : null}
       </View>
     ) : null;
+  };
+  // Said whether Health has any or not, and it never says which.
   return (
     <>
-      {some("Cain is moving", rows.flatMap((l) => l.cain), working, WORKING, "cain", unknown ? "Can't tell just now." : every.some((l) => l.cain.length) ? "Only something in Health." : "Nothing just now.")}
+      {some("Cain is moving", rows.flatMap((l) => l.cain), working, WORKING, "cain", unknown ? "Can't tell just now." : "Nothing outside Health just now.")}
       {some("Waiting on someone", rows.flatMap((l) => l.waits), loose(on.waiting, isOpen), WAITING, "waits", null)}
       <Unknown n={unknown} />
     </>

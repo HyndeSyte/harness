@@ -95,9 +95,9 @@ test("a danger is read out beside the question of a choice too", () => {
   expect(needs({ things: [of({ choice, danger: true })], today })[0].aloud).toBe("Which gate?, Someone could get hurt");
 });
 
-test("only what has something behind it counts as locked", () => {
-  expect(isShut(hidden(of({ shows: "name" })))).toBe(false);
-  expect(isShut(hidden(of({ shows: "name", about: "More" })))).toBe(true);
+test("a row the lock cuts is locked, and whether more is held of it than its name is not told", () => {
+  const [bare, more] = [{}, { about: "More" }].map((o) => hidden(of({ shows: "name", ...o })));
+  expect([isShut(bare), bare]).toEqual([true, more]);
   expect(isShut(hidden(of({})))).toBe(true);
   expect(isShut(hidden(of({}), "open"))).toBe(false);
 });
