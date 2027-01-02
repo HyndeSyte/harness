@@ -470,9 +470,42 @@ def test_his_words_after_his_own_tap_are_the_latest_even_when_a_restart_fell_bet
     assert "no longer" not in out.get("said", "") and NOT_CURRENT not in out.get("said", ""), out
     m.c.tick()
     m.c.outbox.flush()
+    if moved_on and said == "Add it":
+        # That tap had sent it on already: whose tap it was stays on record, so a device removed since gets him asked again.
+        assert family_titles(m).count("Appt: Bake sale") == 0 and state(m, key) == "ask"
+        assert any(site_guard.BACK in t for t in m.seen())
+        he_replies(m, mail_cards(m)[-1], said)
+        m.c.tick()
     assert family_titles(m).count("Appt: Bake sale") == (said == "Add it")
     assert state(m, key) == ("family" if said == "Add it" else "skipped")
-    assert not any(site_guard.BACK in t for t in m.seen())
+    assert moved_on and said == "Add it" or not any(site_guard.BACK in t for t in m.seen())
+
+
+def test_his_words_after_his_site_tap_was_handed_on_leave_its_record_and_make_one_event(m, monkeypatch):
+    """The App stopped right after the hand-over, before it was saved; he says "Add it"; the App goes on."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE kind='mail_dates_family'",
+                   (iso(m.ledger.now()), 2 ** 52 + 5))
+        db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+    for name in ("why_button", "before", "gone"):
+        monkeypatch.setattr(site_guard, name, lambda *a: "")
+    record = "SELECT consumed_at, consumed_update_id FROM choices WHERE kind='mail_dates_family' AND target=?"
+    tapped, real = tuple(m.ledger.db.execute(record, (key,)).fetchone()), m.md.to_family
+
+    def stops(*a):
+        real(*a)
+        raise OSError("disk full")
+    m.md.to_family = stops
+    with pytest.raises(OSError):
+        m.md._send_to_family()
+    m.md.to_family = real
+    he_replies(m, mail_cards(m)[-1], "Add it")
+    assert tuple(m.ledger.db.execute(record, (key,)).fetchone()) == tapped
+    for _ in range(3):
+        m.c.tick()
+    assert family_titles(m).count("Appt: Bake sale") == 1 and state(m, key) in ("family", "known")
 
 
 def test_mine_after_a_tap_in_discord_is_told_the_card_is_settled_as_ever(m):
