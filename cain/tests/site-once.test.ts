@@ -656,6 +656,19 @@ describe("what a failed write leaves", () => {
       expect(t.store.state().pressing ?? {}).toEqual({});
     }
   });
+  test("the link's own save fails after the press is in it: never that it wasn't applied", async () => {
+    const t = await make(), d = await device(), card = await t.ask();
+    t.pin(d, {});
+    const a = t.ans(d, card), own = (t.r.link as any).d, save = own.save;
+    let armed = true;
+    own.save = (s: any) => { save(s); if (armed && s.messages[card]?.outcome) { armed = false; throw enospc(); } };
+    t.push(await t.plain(d, a));
+    for (const ms of [1000, 1000, 31_000, 6 * MIN]) await t.round(ms);
+    expect(armed).toBe(false);
+    expect(t.r.state().messages[card].outcome).toBe("answered");
+    expect(t.h.words.get(a.nonce)).toEqual([UNSURE]);
+  });
+
   test("the calendar App's word is kept before it is said: a stop between leaves that word, never that it can't be told", async () => {
     for (const [word, state] of [["ok", "applied"], ["stale", "refused"]] as const) for (const when of ["at the press", "by its note", "by its note, after home gave up waiting"]) {
       let id = "", dead = false;
