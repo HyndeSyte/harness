@@ -233,7 +233,7 @@ describe("0.29.0: a message from his site, settled", () => {
     t.r.failing.add(`POST /channels/${DM}/messages`);
     expect(await t.site.tick()).toBe(1);
     expect(t.store.state().cursor).toBe(seq);
-    expect(t.store.state().posting?.[key]).toEqual({ at: expect.any(Number), env: envelopeDigest(env as any) });
+    expect(t.store.state().posting?.[key]).toEqual({ at: expect.any(Number), last: expect.any(Number), posts: 1, env: envelopeDigest(env as any) });
     expect(t.store.state().stuck?.[key]).toMatchObject({ seq, tries: 1 });
     t.r.failing.clear();
     t.r.later(12 * MIN);                                                // its clock check is behind it: it was taken already
@@ -319,7 +319,7 @@ describe("0.29.0: site.json's talk", () => {
       const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
       const store = new SiteStore(dir);
       const q = worker(reads);
-      const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1" },
+      const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); }, siteSent: async () => null },
         load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
         tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: () => {} });
       await site.tick();
@@ -343,7 +343,7 @@ describe("0.29.0: site.json's talk", () => {
     const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
     const store = new SiteStore(dir);
     let reply: () => Response = () => Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
-    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1" },
+    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); }, siteSent: async () => null },
       load: () => r.state(), store, now: () => r.t.now, fetch: (async () => reply()) as any,
       tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: () => {} });
     await site.tick();
@@ -363,7 +363,7 @@ describe("0.29.0: site.json's talk", () => {
     const r = rig();
     const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
     const store = new SiteStore(dir);
-    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1" },
+    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1", siteTalk: async () => { throw new Error("no"); }, siteSent: async () => null },
       load: () => r.state(), store, now: () => r.t.now, fetch: (async () => new Response("", { status: 500 })) as any, tokens: () => null, log: () => {} });
     await site.talkRefresh();
     expect(store.site().talk).toBeNull();
@@ -958,7 +958,7 @@ describe("review round 1: one stuck message can't block the queue", () => {
       expect([t.thread().map((e) => e.text), t.store.site().answers.map((a) => a.why), t.store.state().stuck, t.store.state().posting ?? {}]).toEqual([there ? ["Unknown one."] : [], there ? [] : [SITE_WHYS.undelivered], {}, {}]);
     }
   });
-  test("given up on, and that can't be saved: nothing is said yet, and after a stop it ends one way only", async () => {
+  test("given up on, and that can't be saved: nothing is said yet, and after a stop it ends that one way, whatever comes from the queue again", async () => {
     const t = await setup(), d = await device();
     t.pin(d);
     const on = stuckOn(t, "Doomed"), env = await t.message(d, "Doomed one."), save = t.store.saveState.bind(t.store);
@@ -974,7 +974,7 @@ describe("review round 1: one stuck message can't block the queue", () => {
     const site = new SiteAnswers({ ...(t.site as any).d });
     t.q.push({ ...env });
     for (let i = 0; i < 2; i++) { t.r.later(6 * MIN); await site.tick(); }
-    expect([t.thread(), t.store.site().answers, t.store.state().stuck, t.store.state().posting]).toEqual([[expect.objectContaining({ text: "Doomed one." })], [], {}, {}] as any);
+    expect([t.thread(), t.store.site().answers, t.store.state().stuck, t.store.state().posting]).toEqual([[], [expect.objectContaining({ nonce: env.message.nonce, why: SITE_WHYS.undelivered })], {}, {}] as any);
   });
 });
 
@@ -1705,6 +1705,20 @@ describe("his tap on his site", () => {
     for (let i = 0; i < 4; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
     expect(fails).toBeGreaterThan(1);
     expect([t.replies().length, t.thread()[0].got]).toEqual([1, true]);
+  });
+  // The reply's answer is lost, or that his tap is over can't be saved; and the App says it in other words when asked again.
+  test("why it wasn't taken is said once and in one wording, though the App would say it differently by then", async () => {
+    for (const how of ["reply lost", "end not saved"]) {
+      const t = await tapped([{ status: "refused", him: "That tap wasn't taken." }, { status: "refused", him: "That was moved since." }]);
+      const save = t.store.saveState.bind(t.store), deps = (t.site as any).d, reply = deps.link.siteReply;
+      let fails = 0;
+      if (how === "reply lost") deps.link.siteReply = (...a: unknown[]) => { if (!fails++) t.r.lose.posts = 1; return reply(...a); };
+      else t.store.saveState = (s: any) => { if (t.thread()[0]?.got && !Object.keys(s.posting ?? {}).length && fails++ < 2) throw new Error("ENOSPC"); return save(s); };
+      await t.send();
+      for (let i = 0; i < 4; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
+      const said = Object.values(t.r.posted).filter((m: any) => /wasn't taken|moved since/.test(m.content)).map((m: any) => m.content);
+      expect([how, fails > 0, said, t.asked.length, t.store.state().posting, t.store.state().stuck]).toEqual([how, true, ["That tap wasn't taken."], 1, {}, {}]);
+    }
   });
 
   test("a tap in his DM and his talk is never given up on as not delivered, however the asking fails; it ends when the App says", async () => {
