@@ -17,8 +17,8 @@ const AGAIN_MS = 2 * MIN;                          // how long after an answer w
 const OPEN_MIN = 8;                                // how long after its push the site keeps one open at least
 export const HUSH = "Nothing to tell him: a reminder he would miss is told him by itself.";
 const WORDS_MAX = 120;                             // notice.sh cuts at 160
-// He was told of `told` of them, as far as this run knows.
-export const lostLine = (n: number, told: number) => `${n} of his reminders ended with no word from any of his devices that it showed ${n === 1 ? "it" : "them"}. ${told >= n ? HUSH : `As far as home knows, he wasn't told of ${n === 1 ? "it" : told ? `${n - told} of them` : "them"}.`}`;
+// The count doesn't say which, and one that was told him may have been confirmed since: so never that he knows of them.
+export const lostLine = (n: number) => `${n} of his reminders ended with no word from any of his devices that it showed ${n === 1 ? "it" : "them"}. The count doesn't say which, so he may not have been told.`;
 export const ANEW_LINE = "His site's count of reminders that no device of his confirmed began again, so its store was emptied or put back. What it counted since the last answer before that is lost, and as far as home knows he wasn't told of it.";
 
 export interface ShownDeps {
@@ -40,9 +40,10 @@ export class Shown {
   private last: number | null = null;              // when an answer last counted, or the asking began; null: not asking
   private got = false;                             // one has counted since then
   private asked = -Infinity;
-  private open = new Map<string, Row & { told: boolean }>();
+  open = new Map<string, Row & { told: boolean }>();
   private site = 0;                                // the site's time in the last answer
   private ran = 0;                                 // when what is late was last looked for
+  grew = false;                                    // some ended with no word from his phone, by the last answer
   private ended: number | null = null;             // as last counted in this run, whatever the disk does
   private busy: Promise<void> | null = null;
   private telling: Promise<void> | null = null;
@@ -80,7 +81,7 @@ export class Shown {
     const was = this.open;
     this.open = new Map(a.open.map((r) => [keyOf(r), { ...r, told: was.get(keyOf(r))?.told ?? false }]));
     this.site = a.now; this.late();                              // before the count, so nothing wrong there keeps one from him
-    this.counted(a.ended, [...was].filter(([k, r]) => r.told && !this.open.has(k)).length);
+    this.counted(a.ended);
   }
   // By the time of the last answer: what it called late is so, whatever came of it since. A younger one isn't known to be.
   private late(): void {
@@ -106,13 +107,13 @@ export class Shown {
   }
   // The number only grows, but at a store begun again: then all of it is new. Kept here and on disk before it is said, so
   // a disk that fails doesn't say it each minute.
-  private counted(ended: number, told: number): void {
+  private counted(ended: number): void {
     const before = this.ended ?? this.d.count.read(), anew = ended < before, n = anew ? ended : ended - before;
-    this.ended = ended;
+    this.ended = ended; this.grew = ended !== before;
     if (ended === before) return;
     try { this.d.count.write(ended); } finally {
       if (anew) this.d.line(ANEW_LINE);
-      if (n) this.d.line(lostLine(n, told));
+      if (n) this.d.line(lostLine(n));
     }
   }
 }

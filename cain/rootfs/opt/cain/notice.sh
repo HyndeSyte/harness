@@ -84,8 +84,8 @@
 # its later causes; only a removed device that is still let in is said again over another cause, and at night.
 # "sitehouse" (kind "site-house", link/house.ts) is the same for his home's readings.
 # "remindersoff" (kind "reminders-stuck": one he counts on is at risk; its cause says where to look; link/reminders.ts):
-# once in each place for each such time, at night too; cleared by "clear remindersoff". What no place took has no end. Its
-# ref says where he had an earlier one: a Home Assistant, b his bot.
+# once in each place for the same troubles, at night too; cleared by "clear remindersoff". What no place took has no end. Its
+# ref is the key of those troubles and, after a comma, where he had an earlier one: a Home Assistant, b his bot.
 # "clear remindersset" with on, off or dry at its end ends only one that isn't of that switch: it says he changed it.
 # "remindermissed" (kind "reminder-missed": no device of his confirmed a reminder; link/shown.ts) keeps no state: once to
 # both, and its caller says when again. The tick knows nothing of it.
@@ -387,7 +387,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     reminder-missed) T="A calendar reminder may not have reached you"
       M="Look at your calendar${2:+ $2}. An alert that named no event may have been this one. If none came, open your site on your phone and see that alerts are on. Until they are, others may not come either." ;;
     reminders-stuck) T="Some of your calendar reminders may not come"
-      M="Look at your calendar${2:+ $2}. Until you hear that they work again, others may not come either." ;;
+      M="Look at your calendar${2:+ $2}. Until you hear that they are set again, others may not come either." ;;
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
@@ -448,7 +448,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     sitelist) CT="Your site's list of open things can update again"; CM="Cain's App can update the open things on your site again." ;;
     sitehouse) CT="Your site's home readings can update again"; CM="Cain's App can update your home's readings on your site again." ;;
     sitequiet) CT="Your home's readings are back"; CM="Your home's readings are coming to your site again." ;;
-    remindersoff) CT="Your calendar reminders work again"; CM="Your calendar reminders work again."
+    remindersoff) CT="Your calendar reminders are set again"; CM="Your site answers again and your calendar is read, so your calendar reminders are set there again."
       [ "$cause" != changed ] || { CT="Calendar reminders"; CM="The last alert about your calendar reminders no longer applies."; } ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
@@ -720,8 +720,8 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
     unsure) [ $(( $(date +%s) - overat )) -ge "$UNSURE_S" ] || { ease; return; }
       echo "[cain] alarm '$kind': its end, maybe never said by his bot, is let go after a day" ;; esac; fi
   if [ "$G" = remindersoff ]; then
-    [[ "$ref" != *a* ]] || shown=1
-    if [[ "$ref" = *b* ]]; then discord=1; elif [ "$told" = 0 ] && [ "$shown" != 1 ]; then discord=0; fi
+    [[ "$ref" != *,*a* ]] || shown=1
+    if [[ "$ref" = *,*b* ]]; then discord=1; elif [ "$told" = 0 ] && [ "$shown" != 1 ]; then discord=0; fi
   fi
   # His bot's end of a reminders' alert: owed until it went. Kept as under way first: found so, it may have been said.
   # What is kept says changed: he may turn the switch before a later try, so that one says only that the alert is over.
@@ -739,21 +739,21 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
 # His reminders' alert, settled in one call: what should stand (stuck, with where to look; none; keep: what does) and the switch as it is.
 # One that isn't of the switch ends; while that isn't known, what stands stays. An end he is owed goes first, and nothing
 # follows until his bot and Home Assistant have it (the tick tries too). 0: it is so, and for stuck one of the two took it.
-# 3: this one names no time, and he had one in the last six hours. 5: neither took it.
-reminders() {   # tell reminders stuck|none|keep on|off|dry|unknown [where to look]
+# 5: neither took it. The same troubles are told once, by their key: the same words can be of another day's.
+reminders() {   # tell reminders stuck|none|keep on|off|dry|unknown [where to look] [key]
   case "$1:$2" in stuck:on|stuck:unknown|none:on|none:off|none:dry|keep:on|keep:off|keep:dry|keep:unknown) ;; *) echo "notice: no reminders '$1' '$2'" >&2; return 2 ;; esac
   if [ "$2" != unknown ]; then clear_groups "remindersset$2" || return 1
   elif load remindersoff && [ "$clear" = 1 ]; then finish_clear || return 1; fi
   case "$1" in none) clear_groups remindersoff; return ;; keep) return 0 ;; esac
-  local heard=""
-  if load remindersoff; then [ "$shown" != 1 ] || heard=a; [ "$told" = 0 ] || heard="${heard}b"; fi
+  [[ "$4" =~ ^[0-9a-f]{16}$ ]] || { echo "notice: no key for the reminders' alert" >&2; return 2; }
+  local heard="" had=""
+  if load remindersoff; then [ "$shown" != 1 ] || heard=a; [ "$told" = 0 ] || heard="${heard}b"; [[ "$ref" != *,* ]] || had="${ref#*,}"; fi
   if [ -n "$heard" ]; then
-    case "$3" in "$cause") return 0 ;; "for anything"*) [[ "$cause" != "for anything"* ]] || return 0 ;; esac
-    case "$3" in ""|"for anything"*) [ $(( $(date +%s) - (told > sent ? told : sent) )) -ge 21600 ] || return 3 ;; esac
-    [[ "$ref" = *"$heard"* ]] || ref="$ref$heard"
+    [ "${ref%%,*}" != "$4" ] || return 0
+    [[ "$had" = *"$heard"* ]] || had="$had$heard"
     told=0; sent=0; fp=""; discord=0; shown=0
   fi
-  kind=reminders-stuck; cause="$3"; overat="$(date +%s)"; deliver || return 1
+  kind=reminders-stuck; cause="$3"; ref="$4${had:+,$had}"; overat="$(date +%s)"; deliver || return 1
   [ "$told" != 0 ] || [ "$shown" = 1 ] || return 5
 }
 missed() {   # tell reminder-missed [where to look]: 0 once his bot or Home Assistant took it, 5 when neither did
@@ -775,7 +775,7 @@ rank() {
 }
 tell() {   # tell <kind> [cause] [ref]
   local g c r=""
-  [ "$1" != reminders ] || { reminders "${2:-}" "${3:-}" "$(plain "${4:-}")"; return; }
+  [ "$1" != reminders ] || { reminders "${2:-}" "${3:-}" "$(plain "${4:-}")" "${5:-}"; return; }
   [ "$1" != reminder-missed ] || { missed "$(plain "${2:-}")"; return; }
   g="$(group_of "$1")" || { echo "notice: no alarm called '$1'" >&2; return 2; }
   c="$(plain "${2:-}")"
@@ -1039,7 +1039,7 @@ mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \
   || { echo "[cain] alarms: no place for their state ($DIR)" >&2; exit 75; }
 flock -w "${NOTICE_LOCK_S:-30}" 9 || { echo "[cain] alarms: another writer kept the lock; this one is raised again by its caller or the next tick" >&2; exit 75; }
 case "$1" in
-  tell) tell "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
+  tell) tell "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" ;;
   tells) shift; tells "$@" ;;
   clear) clear_groups "${2:-}" ;;
   login-move) login_move ;;

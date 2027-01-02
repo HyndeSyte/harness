@@ -13,7 +13,7 @@ const LINK = ["reminders.ts", "shown.ts"].map((f) => read(join(AT, "link", f))).
 
 // By notice.sh's kind. All of each: what he does, and what happens until then.
 const HIS: Record<string, RegExp[]> = {
-  "reminders-stuck": [/^Look at your calendar for 3:00 PM\. /, /Until you hear that they work again, others may not come/],
+  "reminders-stuck": [/^Look at your calendar for 3:00 PM\. /, /Until you hear that they are set again, others may not come/],
   "reminder-missed": [/^Look at your calendar for 3:00 PM\. /, /open your site on your phone and see that alerts are on\. Until they are, others may not come/],
 };
 // What ends one, by notice.sh's group: only after he was told (notice.sh keeps what stands).
@@ -71,14 +71,13 @@ test("what comes to him says what to do, where, and what happens until then", ()
   for (const m of body(NOTICE, /^cleared_text\(\)/m).split("remindersoff)")[1].split(";;")[0].matchAll(/C[TM]="([^"]+)"/g)) plain(m[1]);
 });
 
-test("what stays with Cain tells him there is nothing to pass on, but of a reminder he wasn't told of", () => {
+test("no fixed line for Cain says that there is nothing to tell him: that is added by what he was told (site-reminders.test.ts); a count says its doubt", () => {
   const all: Record<string, unknown> = { ...R, ...S };
   for (const name of CAINS) {
     if (name === "lostLine" || name === "ANEW_LINE") continue;
     const l = all[name], line = typeof l === "function" ? String(l("no answer")) : String(l);
-    if (name === "STEP_LINE") expect(line).toBe("His reminders and his site are in step again."); else expect([name, line.endsWith(S.HUSH)]).toEqual([name, true]);
+    if (name === "STEP_LINE") expect(line).toBe("His reminders and his site are in step again."); else expect([name, line.includes(S.HUSH), line.endsWith('log a Build item with what they say.')]).toEqual([name, false, true]);
   }
-  const it = "As far as home knows, he wasn't told of", ends = (line: string) => line.slice(line.indexOf(". ") + 2);
-  expect([[1, 1], [2, 2], [1, 0], [2, 0], [3, 2]].map(([n, told]) => ends(S.lostLine(n, told)))).toEqual([S.HUSH, S.HUSH, `${it} it.`, `${it} them.`, `${it} 1 of them.`]);
+  for (const n of [1, 3]) expect(S.lostLine(n)).toMatch(/^[13] of .*\. The count doesn't say which, so he may not have been told\.$/);
   expect(S.ANEW_LINE).toMatch(/as far as home knows he wasn't told of it\.$/);
 });

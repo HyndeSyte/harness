@@ -432,12 +432,13 @@ with no minute in the question. No list goes as on until the site has said that 
 that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
 hasn't been said sent, from half a minute after its time.
 Your phone hears of a reminder's own trouble only when one you count on won't come, or may not have: "Some of your calendar reminders may
-not come", with the time to look at in your calendar. It comes once for all causes, and one line says so when they work again. Another reminder at stake is named too, once; what has no time to name waits until 6 hours after the last message. It comes when
+not come", with the time to look at in your calendar. One message names all that is open then; what opens later comes in the next one, at once, and each is told once.
+Each stays open until a fact ends it: your calendar was read, the site has the reminder, or its time passed. Once none is open, one line says that your site answers again and your calendar is read, if you were told of any. It comes when
 something has been wrong for 10 minutes and your site hasn't got a reminder that came due since or does within the hour; within the hour before an event
 starts that has no minutes to go by; after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them;
-and from 7 AM to 10 PM once your calendar hasn't been read for 3 hours, or for one hour after 9 PM, as what is new in it has no reminder. So by day an event added and begun within 3 hours can pass with no word. Everything else is repaired or tried again with no
+and from 7 AM to 10 PM once your calendar hasn't been read for 3 hours, or for one hour after 9 PM, as what is new in it has no reminder. A message about another reminder names that too, at any hour, once your calendar hasn't been read for an hour. So by day an event added and begun within 3 hours can pass with no word. Everything else is repaired or tried again with no
 word to you: your site still has its list and goes by it. Right after a start the App doesn't know what list your site has, so it then speaks only of one that already came due.
-A restart of the App doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`.
+A restart of the App doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, and whether one came due that nobody confirmed, in `/data/link/reminders-well`, with what is open and whether you were told. If that file is lost you can hear of one twice.
 That counts only if the App was running until 10 minutes before the start. If the script that sends these fails, it is run again, within minutes and then each hour; after 3 times in a row Cain gets a line.
 The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
 an off after each start, once, and then each hour until it has said so. You hear nothing of that; Cain
