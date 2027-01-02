@@ -71,25 +71,9 @@ const LONE = /(?<![\d,.])\d{3}(?![,.]?\d|[\s-]?(?:k|grand|hundred|thousand|milli
 const priced = (s?: string | null, lone = LONE) => !!s && (CURRENCY.test(s) || quotes(PAYING.test(s) ? s : s.replace(lone, " ")));
 // In an event or a place a bare number is a flight, a room or a street, up to five digits.
 const ROOM = new RegExp(LONE.source.replace("{3}", "{3,5}"), "giu");
-// The one amount that may be taken out, and the small word it hangs on: a number with its mark or its word for money on it, whole.
-const ON = "for|of|at|to";
-const ONE = new RegExp(`(?:\\b(?:${ON})\\s+)?(?:(?:\\b[a-z]{1,2})?\\p{Sc}\\s?${NUM}(?:\\s?(?:${MONEYS}|${BESIDE})\\b)?|(?<![\\d,.])${NUM}\\s?(?:\\p{Sc}|(?:${MONEYS})\\b|(?:${BESIDE})\\b(?!\\s*[\\p{L}\\d])))`, "iu");
-// A number, in words too, that runs into it may be more of the same sum ("$400-500", "4 500 €", "3 x $50"). Only "Data 360, $200" is two things.
-const SPOKEN = "\\d|\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|dozens?|half)\\b";
-const ANY = new RegExp(SPOKEN, "iu"), RUNS_IN = new RegExp(`(?:${SPOKEN})[^\\p{L}\\d]*(?:x\\s*)?$`, "iu"), APART = /(?<![\d,.])\d{3}, $/u;
-// Small words that say nothing without what came after them, or before.
-const HANGS = new RegExp(`\\b(?:an?|the|and|or|than|by|from|with|in|on|under|over|below|above|between|about|around|up|is|was|least|most|maybe|only|just|${ON})[^\\p{L}\\d]*$`, "iu"), HUNG = /^(?:\s*\/|[^\p{L}\d]*(?:of|per|each|apiece|more|off|(?:and|or) (?:up|under|over|more|less))\b)/iu;
-// Every word Today draws or says that isn't the site's own goes through here: what it says with its one amount out of it, or `bare`.
-// Nothing of a number is ever left: one cut in two, a second one after it, or an amount still there is `bare`.
-export function noSum<T extends string | null | undefined>(s: T, bare: string, calendar = false): T | string {
-  const lone = calendar ? ROOM : LONE;
-  if (!s || !priced(s, lone)) return s;
-  const sum = PAYING.test(s) ? null : ONE.exec(s), before = sum ? s.slice(0, sum.index) : "", after = sum ? s.slice(sum.index + sum[0].length) : "";
-  if (!sum || ANY.test(after) || (RUNS_IN.test(before) && !(APART.test(before) && /^\p{Sc}/u.test(sum[0]))) || HANGS.test(before) || HUNG.test(after)) return bare;
-  const start = before.trim().split(/(?<=[^\s,;:(/&+\u2013\u2014-])(?=[\s,;:(/&+\u2013\u2014-]*$)/u)[0]!, end = after.replace(/^[\s)]+/, (c) => (c.includes(" ") ? " " : ""));
-  const left = /\p{L}/u.test(after) ? (/[\p{L}\d]/u.test(start) ? start + end : end.replace(new RegExp(`^(?:[^\\p{L}\\d]|(?:${ON})\\b)+`, "iu"), "")) : start;
-  return !/\p{L}{2}/u.test(left) || priced(left, lone) ? bare : left;
-}
+// Every word Today draws or says that isn't the site's own goes through here: as it is, or `bare` when an amount is in it. None is
+// ever cut out of a text: what is left round it may be a piece of it.
+export const noSum = <T extends string | null | undefined>(s: T, bare: string, calendar = false): T | string => (priced(s, calendar ? ROOM : LONE) ? bare : s);
 export const sumless = (t: One): One => {
   const less = (s: string) => noSum(s, SHORT);
   const name = noSum(t.t, NO_NAME[t.a]);
