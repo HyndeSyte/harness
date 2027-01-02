@@ -5,7 +5,7 @@ import { Platform, StyleSheet, View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 import { monthShort, weekday } from "../calendar";
 import { useLook } from "../look";
-import { CLOSE, DAWN, span, type PlanDay, type WeekAhead } from "../plan";
+import { CLEAR, CLOSE, DAWN, span, type PlanDay, type WeekAhead } from "../plan";
 import { Press } from "./Press";
 import { Say } from "./Say";
 
@@ -24,7 +24,7 @@ export function hatch(x: number, y: number, w: number, h: number, step = 7): str
 }
 
 const hours = (n: number) => (n === 1 ? "1 hour" : `${n} hours`);
-// loose: something that may be in the way isn't known, so a place only looks free.
+// loose: something that may be in the way isn't known, so a place only looks clear.
 export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonly PlanDay[]; loose: boolean; width: number; shown: string | null; onDay: (day: string) => void }) {
   const look = useLook();
   const w = width - NAME;
@@ -74,7 +74,7 @@ export function WeekPlaces({ week, loose, width, shown, onDay }: { week: readonl
         );
       })}
       <View style={styles.key} testID="key">
-        <Keyed name={loose ? "looks free" : "sure"} fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
+        <Keyed name={loose ? `looks ${CLEAR}` : CLEAR} fill={look.sun} edge={look.dark ? look.sun : look.area.home} />
         <Keyed name="might work" edge={look.dark ? look.sun : look.area.home} slant />
         <Keyed name="yours" fill={look.area.family} />
         <Keyed name="work calendar" fill={look.area.work} />

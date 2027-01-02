@@ -22,7 +22,14 @@ type Words = { title: string; area: string; move: string; status?: string; waits
 // A currency, or a number of hundreds or more. One like a year counts only near a word for paying, and "grand" always. In
 // doubt it counts. The number of a PR, an error or a "#" doesn't, unless it is written as a sum or a word for
 // paying is there. "Issue 1200" may be a verb, so it counts too.
-const CURRENCY = /\p{Sc}|(?:^|[^a-z])(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)(?![a-z])/iu;
+// The one list of words for money. Those in BESIDE mean something else too, so they are money only beside a number. Pounds are a weight here.
+const MONEYS = "usd|eur|gbp|dollars?|bucks?|euros?|cents?|quid";
+const BESIDE = "cad|aud|nzd|chf|jpy|cny|inr|mxn|sek|nok|dkk|yen|pesos?|rupees?|francs?";
+// A number as a sum is written: "k" and "m" touch it ("20 K cups" are cups), a word may not.
+const NUM = "\\d(?:[\\d,.]*\\d)?(?:[km]|\\s?(?:grand|hundred|thousand|million|billion))?";
+const MARKED = `(?:(?:\\b[a-z]{1,2})?\\p{Sc}|\\b(?:${MONEYS}|${BESIDE}))\\s?${NUM}\\b`;
+const COUNTED = `(?<![\\d,.])${NUM}\\s?(?:\\p{Sc}|(?:${MONEYS}|${BESIDE})\\b)`;
+const CURRENCY = new RegExp(`\\p{Sc}|(?:^|[^a-z])(?:${MONEYS})(?![a-z])|${MARKED}|${COUNTED}`, "iu");
 const NUMBERED = /(?:#|\b(?:prs?|errors?)\s?#?)\s?\d+(?![\da-z]|[,.]\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
 const SUM = /\d[,.]\d{3}(?!\d)|\d\s?k\b|\b(?!(?:19|20)\d\d\b)\d{3,}|\b(?:hundred|thousand|million)s?\b/iu;
 const GRAND = /(?:\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|half a|(?:few|couple)(?: of)?))[\s-]?grand\b/iu;
@@ -52,22 +59,21 @@ export const isHeld = (i: Words) => isKept(i) || isMoney(i) || [i.title, i.statu
 export { HELD };
 // The board's own trade words are never shown: a sentence with one is left out.
 const TRADE = /\b(?:[Ss]hip cards?|PRs?|CI|pull requests?)\b/;
-export const plain = (words?: string | null): string | null => (words ?? "").split(/(?<=[.!?])\s+/).filter((s) => !TRADE.test(s)).join(" ").trim() || null;
+// When only some of it is left out, that is said.
+export const plain = (words?: string | null): string | null => {
+  const all = (words ?? "").trim().split(/(?<=[.!?])\s+/), kept = all.filter((s) => !TRADE.test(s)), said = kept.join(" ");
+  return said && kept.length < all.length ? `${said}${/[.!?]$/.test(said) ? "" : "."} Part of this has no plain words yet.` : said || null;
+};
 export const inWords = (words: string | null | undefined, none = "") => plain(words) ?? (words?.trim() ? "No plain words for it yet" : none);
 // A big project as Today has it: no amount of money, lock open or not. One bare number of three digits is a name's ("Course 360"),
 // unless a word for paying is there.
 const LONE = /(?<![\d,.])\d{3}(?![,.]?\d|[\s-]?(?:k|grand|hundred|thousand|million)\b)/giu;
-const priced = (s?: string | null, lone = LONE) => quotes(s && !PAYING.test(s) ? s.replace(lone, " ") : s);
+const priced = (s?: string | null, lone = LONE) => !!s && (CURRENCY.test(s) || quotes(PAYING.test(s) ? s : s.replace(lone, " ")));
 // In an event or a place a bare number is a flight, a room or a street, up to five digits.
 const ROOM = new RegExp(LONE.source.replace("{3}", "{3,5}"), "giu");
-const AMOUNT = /(?:\b(?:for|of|at|to)\s+)?(?:(?:[a-z]{2})?\p{Sc}\s?\d[\d,.]*(?:\s?(?:k|m|grand|hundred|thousand|million|billion))?\b|\b\d[\d,.]*(?:\s?(?:k|m|grand|hundred|thousand|million|billion))?\s?(?:\p{Sc}|(?:usd|eur|gbp|dollars?|bucks?|euros?|cents?)\b))/giu;
-// Every word Today draws or says that isn't the site's own goes through here: what it says with no amount in it, or `bare`.
-export function noSum<T extends string | null | undefined>(s: T, bare: string, calendar = false): T | string {
-  const lone = calendar ? ROOM : LONE;
-  if (!s || !priced(s, lone)) return s;
-  const left = s.replace(AMOUNT, " ").replace(/\s+/g, " ").replace(/^(?:[^\p{L}\d]|(?:for|of|at|to)\b)+|[^\p{L}\d]+$/giu, "");
-  return /\d/.test(left) || !/\p{L}{2}/u.test(left) || PAYING.test(left) || priced(left, lone) ? bare : left;
-}
+// Every word Today draws or says that isn't the site's own goes through here: as it is, or `bare` when an amount is in it. None is
+// ever cut out of a text: what is left round it may be a piece of it.
+export const noSum = <T extends string | null | undefined>(s: T, bare: string, calendar = false): T | string => (priced(s, calendar ? ROOM : LONE) ? bare : s);
 export const sumless = (t: One): One => {
   const less = (s: string) => noSum(s, SHORT);
   const name = noSum(t.t, NO_NAME[t.a]);

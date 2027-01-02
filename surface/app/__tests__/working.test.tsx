@@ -259,7 +259,7 @@ describe("the lock over an item's words", () => {
   });
   test("the board's own trade words are left out, locked or open, and the rest of what it says stays", () => {
     for (const open of [false, true])
-      expect(told(row("T1", { title: "Plain", status: "Its Ship card is up. The gate is hung.", waits: "PR 564 to merge" }), open)).toMatchObject({ status: "The gate is hung.", waits: "No plain words for it yet" });
+      expect(told(row("T1", { title: "Plain", status: "Its Ship card is up. The gate is hung.", waits: "PR 564 to merge" }), open)).toMatchObject({ status: "The gate is hung. Part of this has no plain words yet.", waits: "No plain words for it yet" });
   });
   test("the list of words shows nothing it hid before", () => {
     const pay = ["Pay", "Owe Mark", "the rent", "Refund", "Quoted", "Budget", "Fine", "Tax", "It works", "PR", "Issue", "Fixed issue"];

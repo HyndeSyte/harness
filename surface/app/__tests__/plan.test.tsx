@@ -55,7 +55,7 @@ test("the first picture is where three hours could go, and only the sure ones ar
   expect(text("day")).toMatch(/8 AM to 6 PM: might work\. Nothing is on the calendar then, but three regular jobs have no hours here\./);
   cleanup();
   show({}, { body: { ...life, duties: [] } });
-  const LOCKED = "Two places look free for three hours, but Health is locked";
+  const LOCKED = "Two places for three hours are clear of everything outside Health";
   expect(text("finding")).toBe(LOCKED);
   expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual([LOCKED, "Where could three hours go?", "The weeks ahead", "What doesn't fit", "Last days that don't move"]);
   expect(["sure", "may", "said", "later", "backs"].filter((id) => screen.queryByTestId(id))).toEqual([]);
@@ -63,7 +63,7 @@ test("the first picture is where three hours could go, and only the sure ones ar
   expect([text("fold-times"), text("fold-said")]).toEqual(["Exact timesShow", "Week by weekShow"]);
   expect(text("finding-sub")).toMatch(/^\w+ more might work\.$/);
   tap("fold-times");
-  expect(text("sure")).toBe("Looks freeSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PMNothing is on your calendar, Family or work then.");
+  expect(text("sure")).toBe("Clear of everything outside HealthSaturday, 8 AM to 6 PMSunday, 8 AM to 6 PMNothing is on your calendar, Family or work then.");
   expect(text("may")).toMatch(/^Might work.*it is a workday/);
   tap("fold-times");
   expect(screen.queryByTestId("may")).toBeNull();
@@ -85,14 +85,14 @@ test("an old list, or one some of which was left out, makes no place good or sur
     [{ ...good, more: 1 }, "but part of your list isn't here"],
   ] as const) {
     show({}, { body });
-    expect(text("finding")).toBe(`Two places look free for three hours, ${says}`);
+    expect(text("finding")).toBe(`Two places for three hours look clear of everything outside Health, ${says}`);
     tap("fold-times");
     tap("day-2027-01-09");
-    expect([text("sure"), text("day"), text("key")].join()).not.toMatch(/sure/i);
+    expect([text("sure"), text("day"), text("key")].join()).not.toMatch(/(?<!looks )clear of/i);
     cleanup();
   }
   show({}, { body: good });
-  expect(text("finding")).toBe("Two good places for three hours this week");
+  expect(text("finding")).toBe("Two places for three hours are clear of everything outside Health");
   cleanup();
   show({}, { body: { ...good, duties: duties("work", "08:00", "17:00") } });
   expect(text("finding")).toBe("No sure place for three hours this week");
@@ -103,38 +103,38 @@ test("once every regular job has hours and the lock is open, a place is sure, an
   await open();
   const life = makeLife(mockAt);
   show({}, { body: { ...life, duties: life.duties.map((d) => ({ ...d, hours: [{ from: "06:00", to: "09:00" }] })) } });
-  expect(text("finding")).toBe("Two good places for three hours this week");
+  expect(text("finding")).toBe("Two places for three hours are clear of everything outside Health");
   tap("day-2027-01-09");
-  expect(text("day")).toMatch(/, 6 AM to 9 AM.*9 AM to 6 PM: sure/);
+  expect(text("key")).toMatch(/^clear of everything outside Health/);
+  expect(text("day")).toMatch(/, 6 AM to 9 AM.*9 AM to 6 PM: clear of everything outside Health/);
 });
 test("with no list here, whatever the reason, no place is called good or sure, and the headline says why", async () => {
   await open();
   for (const state of ["none", "opening"] as const) {
     show({}, { state, body: null });
-    expect(text("finding")).toBe("Two places look free for three hours, but your regular jobs aren't known yet");
+    expect(text("finding")).toBe("Two places for three hours look clear of everything outside Health, but your regular jobs aren't known yet");
     tap("fold-times");
     tap("day-2027-01-09");
-    expect([text("sure"), text("day"), text("key")].join()).not.toMatch(/sure/i);
+    expect([text("sure"), text("day"), text("key")].join()).not.toMatch(/(?<!looks )clear of/i);
     cleanup();
   }
 });
-test("nothing tells of a health job, locked or open, and one line always says where they are", async () => {
+test("nothing tells of a health job, locked or open, and the same words always say that they aren't counted", async () => {
   const life = makeLife(mockAt);
   const all = (a: Thing["a"], hours?: { from: string; to: string }[]) => ({ body: { ...life, duties: [{ a, t: "Made-up exercises", how: "daily", hours }] } });
   const hours = [{ from: "08:00", to: "17:00" }];
-  const LINE = "Health's regular jobs are never listed here. They are on its own page.";
   // The same words with one behind it and with none.
   for (const a of ["health", "farm"] as const) {
     show({}, all(a, [{ from: "05:00", to: "06:00" }]));
-    expect([text("finding"), text("unlisted")]).toEqual(["Two places look free for three hours, but Health is locked", LINE]);
+    expect(text("finding")).toBe("Two places for three hours are clear of everything outside Health");
     tap("day-2027-01-09");
-    expect(text("day")).toMatch(/looks free/);
+    expect(text("day")).toMatch(/: clear of everything outside Health/);
     cleanup();
   }
   await open();
   for (const body of [all("health", hours), all("health"), all("farm", [{ from: "05:00", to: "06:00" }])]) {
     show({}, body);
-    expect([text("finding"), text("unlisted")]).toEqual(["Two good places for three hours this week", LINE]);
+    expect(text("finding")).toBe("Two places for three hours are clear of everything outside Health");
     tap("day-2027-01-09");
     expect(text("day")).not.toMatch(/private|5 PM/);
     expect(text("plan")).not.toMatch(/exercises/);
@@ -256,7 +256,7 @@ test("what is due this week with no hours is said with the folds shut, and so is
   tap("fold-later");
   expect(screen.getAllByTestId("unknown")).toHaveLength(1);
 });
-test("a day that is in no sum is said with the fold shut: in the picture it looks free", () => {
+test("a day that is in no sum is said with the fold shut: in the picture it looks empty", () => {
   const days = sampleDays(mockAt);
   const day = (n: number): [string, string] => [new Date(2027, 0, n).toISOString(), new Date(2027, 0, n + 1).toISOString()];
   const over = (n: number[], read = days.read) => ({ days: { ...days, events: [], work: n.map(day), read } });
@@ -321,7 +321,7 @@ test.each(["opening", "none", "stopped", "nokey", "off"] as const)("while his li
   expect(document.documentElement.outerHTML).not.toMatch(/zebra|knee/i);
   expect(text("day")).toMatch(/Something of yours|Something on Family/);
   expect(text("day")).toMatch(/\d (AM|PM)/);
-  expect(text("finding")).toMatch(/places? looks? free for three hours, but your regular/);
+  expect(text("finding")).toMatch(/places? for three hours looks? clear of everything outside Health, but your regular/);
   expect(screen.getByTestId("weeks")).toBeTruthy();
 });
 test("two things at one time are still said to be when neither can be named, and one held on both calendars is still one", () => {

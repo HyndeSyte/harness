@@ -436,14 +436,16 @@ describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
     expect(["Course 360", "Data 360 exam", "Plan for room 214"].filter((t) => !says(t))).toEqual([]);
     expect(["Shed for $900", "Pay 900 for the shed", "Put 900 bucks aside", "Shed, 4,200", "Shed, 900k", "$500", "€450 roof", "450 dollars for roof", "Roof patch $450", "450 USD roof"].filter(says)).toEqual([]);
   });
-  test("an amount is taken out of a name, and a name that is nothing without it has plain words", () => {
-    for (const [name, left] of [
-      ["Roof patch $450", "Roof patch"], ["€450 roof", "roof"], ["450 dollars for roof", "roof"], ["Roof (1,200 USD)", "Roof"], ["Roof $1.5 million", "Roof"], ["Roof, $400-$500", "Roof"], ["Data 360 exam", "Data 360 exam"],
-      ...["$500", "Pay $500", "Roof $4 500", "Roof 4 500 €", "Roof 4,200", "Data 360, $200", "Roof four hundred dollars"].map((t) => [t, "Plain"]),
-    ]) expect([name, noSum(name, "Plain")]).toEqual([name, left]);
+  test("a text with an amount in it has plain words, whole, and any other is left as it is", () => {
+    for (const name of ["Data 360 exam", "CAD drawing", "Zebra 12 run", "Zebra feed, 50 pounds"]) expect(noSum(name, "Plain")).toBe(name);
     // In an event or a place a bare number is its own, unless a word for paying or a mark makes it money.
-    for (const name of ["Flight 1234 to Zebra", "Room 2210", "12045 Zebra Road", "Zebra run 360"]) expect(noSum(name, "Plain", true)).toBe(name);
-    for (const name of ["Pay the zebra man 1500", "Zebra barn $1500", "1,500 dollars for the barn", "Deposit 12000"]) expect(noSum(name, "Plain", true)).not.toMatch(/\d/);
+    for (const name of ["Flight 1234 to Zebra", "Room 2210", "12045 Zebra Road", "Zebra run 360", "Zebra feed, 50 pounds"]) expect(noSum(name, "Plain", true)).toBe(name);
+    const sums = ["$45", "$4.50", "$4,500", "$4 500", "US$45", "€45", "45 €", "45$", "45 dollars", "45k dollars", "$45bn", "four hundred dollars", "4500 CAD", "CAD 4500", "45 pesos", "$45 USD"], left: string[] = [];
+    for (const a of sums) for (const pre of ["", "Roof ", "Roof (", "Data 360, ", "Roof 54-", "Roof 400 plus ", "Roof was 600, now ", "Roof 300 extras + "]) for (const post of ["", ".", ")", " kitchen", "-54", " + 54", ", maybe 54", " (was 54", " to fifty"]) for (const event of [false, true]) {
+      if (noSum(pre + a + post, "Plain", event) !== "Plain") left.push(pre + a + post);
+    }
+    expect(left).toEqual([]);
+    for (const t of ["Roof 4,200", "Pay the zebra man 1500", "Deposit 12000"]) for (const event of [false, true]) expect(noSum(t, "Plain", event)).toBe("Plain");
   });
   test("an event's amount is nowhere on Today, by eye or by ear: the title, the rest of today, all day and what is ahead", async () => {
     await act(async () => void (await unlock(async () => true)));
@@ -452,13 +454,13 @@ describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
     const day = ev("h", "2027-01-05", "2027-01-06", { t: "€450 fair" }), ahead = [sum("n", at(8, 0, 6), at(9, 0, 6)), sum("m", at(8, 0, 7), at(9, 0, 7), { c: "family" })];
     const page = () => [document.body.innerHTML, spy.mock.calls.join()].join();
     const spy = jest.fn();
-    for (const some of [[sum("a", at(10, 30), at(11), { p: PLACE }), ev("d", at(10), at(10, 30), { c: "drive", o: "a" }), ...late, day, ...ahead], [day], ahead]) {
+    for (const some of [[sum("a", at(10, 30), at(11), { p: `12 Mill Lane, $450` }), ev("d", at(10), at(10, 30), { c: "drive", o: "a" }), ...late, day, ...ahead], [day], ahead]) {
       show(daysOf(some));
       expect(page()).not.toMatch(/450|500|[$€]/);
     }
     show(daysOf([...withDrive, ...late, ...ahead]));
-    expect([screen.getByTestId("ahead-n").getAttribute("aria-label"), text("ahead-m")]).toEqual([expect.stringMatching(/^Roof n, /), expect.stringContaining("Roof m")]);
-    if (width > 1000) expect([text("left-z"), text("left-f")]).toEqual([expect.stringContaining("Something on your calendar"), expect.stringContaining("Roof f")]);
+    expect([screen.getByTestId("ahead-n").getAttribute("aria-label"), text("ahead-m")]).toEqual([expect.stringMatching(/^Something on your calendar, /), expect.stringContaining("Something on your calendar")]);
+    if (width > 1000) expect([text("left-z"), text("left-f")]).toEqual([expect.stringContaining("Something on your calendar"), expect.stringContaining("Something on your calendar")]);
   });
   test("nor is one in a thing, a danger, a good one or a question of Cain's, which is answered where it is read whole", async () => {
     await act(async () => void (await unlock(async () => true)));
@@ -469,8 +471,33 @@ describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
     show(daysOf([]), { board: { board }, life: { ...makeLife(now), things: [plain("a", { when: "now", mine: "Spend 450 dollars" }), plain("b", { who: "cain", danger: true }), plain("c", { when: "later" })] } as Life });
     expect(document.body.innerHTML).not.toMatch(/450|[$€]/);
     expect([has("need-thing-a"), has("risk-b")]).toEqual([true, true]);
-    fireEvent.click(screen.getAllByText("Roof")[0]);
+    fireEvent.click(screen.getAllByText("Something that needs you")[0]);
     expect(mockPush).toHaveBeenLastCalledWith("/needs-you");
+  });
+  test("three are drawn large at most, those that need him counted in, and his own part of one is said", async () => {
+    await act(async () => void (await unlock(async () => true)));
+    put([..."abcd".split("").map((k) => shed(k, { when: "now", danger: true })), shed("e")]);
+    expect([screen.getAllByTestId("bar").length, has("need-thing-d"), has("big-e")]).toEqual([3, true, false]);
+    const part = (over: object) => (put([shed("a", { when: "now", mine: "Ring the mill", next: "Sign the plan", ...over })]), row("a"));
+    expect(part({})).toMatch(/Your part: Ring the mill.*Next: Sign the plan/);
+    expect(part({ mine: "Ring for $450" })).not.toMatch(/450/);
+    for (const over of [{ mine: "sign the plan." }, { choice: { q: "Which wood?", opts: [{ t: "Oak" }, { t: "Ash" }], pick: 0 } }]) expect(part(over)).not.toMatch(/Your part/);
+  });
+  test("of five big projects with two that need him three are drawn large, each once, and the line under them says how many more are on Load", async () => {
+    await act(async () => void (await unlock(async () => true)));
+    const five = [..."ab"].map((k) => shed(k, { when: "now" })).concat([..."cde"].map((k) => shed(k, { who: "cain", next: undefined, by: "2027-01-15" }) as never));
+    put(five);
+    const drawn = () => screen.queryAllByTestId(/^(need-thing|big|risk|good)-[a-e]$/).map((n) => n.getAttribute("data-testid"));
+    expect([screen.getAllByTestId("bar").length, drawn()]).toEqual([3, ["need-thing-a", "need-thing-b", "big-c"]]);
+    expect(text("to-load")).toContain("Two more big projects are on Load");
+    fireEvent.click(screen.getByTestId("to-load"));
+    expect(mockPush).toHaveBeenLastCalledWith("/load");
+    put([shed("x", { when: "now" }), ...five]);
+    expect([drawn(), text("to-load")]).toEqual([["need-thing-a", "big-b"], expect.stringContaining("Three more big projects are on Load")]);
+    put(five.slice(0, 4));
+    expect(text("to-load")).toContain("One more big project is on Load");
+    put(five.slice(0, 3));
+    expect(text("to-load")).not.toContain("more");
   });
   test("with the lock open no project on Today shows an amount, in its name, its steps or what is next, and none of Money's is there", async () => {
     await act(async () => void (await unlock(async () => true)));
@@ -481,7 +508,7 @@ describe.each([375, 1280])("what is ahead, at %i wide", (width) => {
       shed("m", { a: "money" }),
     ]);
     expect([row("a"), row("b")].map((s) => s.includes("Tap for the details"))).toEqual([true, true]);
-    expect(row("a")).toMatch(/^Shed[A-Z]/);
+    expect(row("a")).toMatch(/^Something for the house[A-Z]/);
     expect(row("c")).toContain("Next: Call a licensed builder");
     expect([has("big-m") || has("need-thing-m"), /900|4,200|300|Tap for the details\.?Next|Next: Tap/.test(document.body.innerHTML)]).toEqual([false, false]);
   });

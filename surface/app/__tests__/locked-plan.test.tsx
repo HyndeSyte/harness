@@ -46,7 +46,6 @@ const randomJobs = (days: readonly string[]): Duty[] =>
   });
 const week = (from: string) => [0, 1, 2, 3, 4, 5, 6].map((n) => new Date(Date.parse(`${from}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10));
 const isLocked = (d: Duty) => d.shows !== "all" || d.a === "money";
-const isUnshown = (d: Duty) => isLocked(d) || d.a === "health"; // on Plan
 
 test("what a page gets of a locked job has no day and no hours, whichever page asks", () => {
   for (let i = 0; i < 60; i++) {
@@ -78,13 +77,14 @@ test.each(["2027-01-08", "2027-03-12", "2027-11-05"])("the week from %s has the 
   const now = new Date(read);
   let [hit, free] = [0, 0];
   for (let i = 0; i < 60; i++) {
-    const duties = randomJobs(week(from));
+    // Health's are never counted, shut or open: the page is the one without them (below).
+    const all = randomJobs(week(from)), duties = all.filter((d) => d.a !== "health");
     const places = (of: Duty[], locked: ReturnType<typeof lockedOf> | null = null) => weekPlaces(days, [], [], 1, now, now, of, days.tz, locked).flatMap((d) => d.slots);
-    const seen = duties.filter((d) => !isUnshown(d));
-    const hidden = duties.filter(isUnshown);
-    const [whole, closed, without] = [places(duties), places(seen, lockedOf(duties, days.tz, false)), places(seen.filter((d) => d.hours || d.day))];
+    const seen = duties.filter((d) => !isLocked(d));
+    const hidden = duties.filter(isLocked);
+    const [whole, closed, without] = [places(duties), places(seen, lockedOf(all, days.tz, false)), places(seen.filter((d) => d.hours || d.day))];
     // Those with no hours and no day are on every place alike, and are as many locked as open.
-    const loose = looseJobs(duties.filter((d) => d.a !== "health"));
+    const loose = looseJobs(all);
     const unset = loose ? expect.stringMatching(loose === 1 ? /one regular job has no hours here/ : /regular jobs have no hours here/) : null;
     expect(closed.map((s) => [s.from, s.to])).toEqual(without.map((s) => [s.from, s.to]));
     closed.forEach((s, n) => {
@@ -109,23 +109,23 @@ test("whatever a job's part and mark, Plan counts the same ones without hours sh
       // As plan.tsx gives them: Health's are never among them.
       const mine = jobs.filter((j) => j.a !== "health");
       const sure = weekPlaces(days, [], [], 1, now, now, mine, days.tz, locked).flatMap((w) => w.slots.filter((s) => !s.why).map((s) => [s.from, s.to]));
-      return { sure, loose: doubtOf({ made: read, more: 0, tz: days.tz, duties: jobs }, days, false, now, locked).loose };
+      return { sure, loose: doubtOf({ made: read, more: 0, tz: days.tz, duties: jobs }, days, now, locked).loose };
     });
     expect([d, shut.loose]).toEqual([d, open.loose]);
     for (const s of shut.sure) expect(open.sure).toContainEqual(s);
   }
 });
-test("on the day the clocks change a locked job is in the way at its own hour, and so is one of Health's, locked or open", () => {
+test("on the day the clocks change a locked job is in the way at its own hour, and one of Health's never is", () => {
   const job = (a: Duty["a"]): Duty => ({ a, t: "Zebra", how: "daily", hours: [{ from: "09:00", to: "10:00" }] });
   const at = (day: string, h: number) => Date.parse(`${day}T${pad(h)}:00:00Z`);
   const ask = (day: string, h: number, a: Duty["a"] = "farm", open = false) => lockedOf([job(a)], "America/New_York", open).touches(day, at(day, h), at(day, h + 1));
   expect([12, 13, 14].map((h) => ask("2027-03-14", h))).toEqual([false, true, false]);
   expect([13, 14, 15].map((h) => ask("2027-11-07", h))).toEqual([false, true, false]);
-  expect([12, 13, 14].map((h) => ask("2027-03-14", h, "health"))).toEqual([false, true, false]);
-  expect([12, 13, 14].map((h) => ask("2027-03-14", h, "health", true))).toEqual([false, true, false]);
+  expect([12, 13, 14].map((h) => ask("2027-03-14", h, "health"))).toEqual([false, false, false]);
+  expect([12, 13, 14].map((h) => ask("2027-03-14", h, "health", true))).toEqual([false, false, false]);
   expect([12, 13, 14].map((h) => ask("2027-03-14", h, "farm", true))).toEqual([false, false, false]);
 });
-test("what Plan may ask is only of Health once the lock opens, and answers from the list of now", async () => {
+test("what Plan may ask is nothing once the lock opens, and answers from the list of now", async () => {
   const job = (from: string, to: string): Duty => ({ a: "farm", t: "Zebra", how: "daily", hours: [{ from, to }] });
   const asked = () => result.current && [8, 14].map((h) => result.current!.touches("2027-01-09", new Date(2027, 0, 9, h).getTime(), new Date(2027, 0, 9, h + 1).getTime()));
   plain.tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -137,9 +137,6 @@ test("what Plan may ask is only of Health once the lock opens, and answers from 
   expect(asked()).toEqual([false, true]);
   await open();
   expect(asked()).toEqual([false, false]);
-  list([{ ...job("14:00", "15:00"), a: "health", shows: "all" }]);
-  rerender();
-  expect(asked()).toEqual([false, true]);
 });
 test("a locked job is only said to be in the way where it is, and once open it has its hours under a plain name", async () => {
   const rounds = { a: "farm" as const, t: "Zebra rounds", how: "daily", hours: [{ from: "08:00", to: "17:00" }] };
@@ -159,11 +156,30 @@ test("a locked job is only said to be in the way where it is, and once open it h
     cleanup();
     return finding;
   };
-  expect([said([]), said([{ ...rounds, day: "01-09", hours: [{ from: "09:20", to: "10:10" }] }])]).toEqual(["Two places look free for three hours, but Health is locked", "One place looks free for three hours, but Health is locked"]);
+  expect([said([]), said([{ ...rounds, day: "01-09", hours: [{ from: "09:20", to: "10:10" }] }])]).toEqual(["Two places for three hours are clear of everything outside Health", "One place for three hours is clear of everything outside Health"]);
   // One with no hours is said in the headline only when it has no day either: with one it is that day's doubt alone.
-  expect(["01-09", "06-09", undefined].map((day) => said([{ ...rounds, hours: undefined, day }]))).toEqual(["One place looks free for three hours, but Health is locked", "Two places look free for three hours, but Health is locked", "No sure place for three hours this week"]);
+  expect(["01-09", "06-09", undefined].map((day) => said([{ ...rounds, hours: undefined, day }]))).toEqual(["One place for three hours is clear of everything outside Health", "Two places for three hours are clear of everything outside Health", "No sure place for three hours this week"]);
 });
-test("a job of Health is never on Plan, locked or open: a place it touches says only that something may be in the way", async () => {
+// What it does today, not what was settled: whether a job's name should hide an event's is still to be decided.
+test("an event called what a job of Health is called loses its name, so that one is told from a page with no such job", async () => {
+  const days = mockDays.days!;
+  mockDays.days = { ...days, events: [...days.events, { ...days.events.find((e) => e.c === "me" && e.s.length > 10)!, k: "zebra", t: "Zebra walk", s: "2027-01-09T20:00:00Z", e: "2027-01-09T20:30:00Z" }] };
+  const page = (duties: Duty[]) => {
+    show(duties);
+    act(() => void fireEvent.click(screen.getByTestId("day-2027-01-09")));
+    const said = [text("finding"), text("day")];
+    cleanup();
+    return said;
+  };
+  try {
+    const none = page([]), job = page([{ a: "health", t: "Zebra walk", how: "daily" }]);
+    expect(none[1]).toContain("Zebra walk");
+    expect(job).toEqual([none[0], none[1].replace("Zebra walk", "Something private")]);
+  } finally {
+    mockDays.days = days;
+  }
+});
+test("a job of Health is never on Plan, locked or open, and nothing there is other than with none", async () => {
   const job: Duty = { a: "health", t: "Zebra walk", how: "daily" };
   const hours = [{ from: "09:20", to: "10:10" }];
   const page = (duties: Duty[]) => {
@@ -179,15 +195,9 @@ test("a job of Health is never on Plan, locked or open: a place it touches says 
     const none = page([]);
     for (const shows of ["all", undefined] as const) {
       const on = (over: Partial<Duty>) => page([{ ...job, shows, ...over }]);
-      // With no hours and no day, or on a day in another week, nothing at all tells that it is there.
-      expect([on({}), on({ day: "06-09", hours })]).toEqual([none, none]);
-      for (const over of [{ hours }, { day: "01-09", hours }, { day: "01-09" }]) {
-        const [finding, day, all] = on(over);
-        expect(finding).toMatch("hours" in over && !("day" in over) ? /^No sure place/ : cut === "open" ? /^One good place for three hours this week$/ : /^One place looks free for three hours, but Health is locked$/);
-        expect(day).toMatch(/8 AM to 6 PM: might work\. Something may be in the way\.6 PM to 10 PM: might work\. Nothing is on your calendar then, but it is the evening\./);
-        expect(all).not.toMatch(/Zebra|9:20|10:10/);
-        for (const word of [/private/gi, /is due by/g, /no hours/g, /regular job/g]) expect(all.match(word)?.length).toBe(none[2].match(word)?.length);
-      }
+      const every = [{}, { day: "06-09", hours }, { hours }, { day: "01-09", hours }, { day: "01-09" }].map(on);
+      expect(every).toEqual(every.map(() => none));
+      expect(none[0]).toBe("Two places for three hours are clear of everything outside Health");
     }
   }
 }, 60_000);

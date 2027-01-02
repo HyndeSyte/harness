@@ -314,6 +314,7 @@ export interface Need {
   aloud: string; // what "read out" may say of it
   hurts?: string[]; // the things (k) it says someone could get hurt by: one that only shares its part isn't said by it
   many?: number; // how many it counts for, so the count is the same with the lock shut and open
+  elsewhere?: boolean; // a question's: it holds an amount, so Today names it and it is answered on Needs you
   with?: string[]; // a question's: the things (k) it is about, each one entry with it and counted there
 }
 interface Place {
