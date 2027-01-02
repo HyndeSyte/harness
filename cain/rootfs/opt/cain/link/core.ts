@@ -110,9 +110,6 @@ export const STOP = "k:stop";
 export const RESUME = "k:resume";
 export const EXPIRED_TAP = "This card expired; nothing was done.";
 // His tap on the review cap's decision card that couldn't be kept (0.16.0, round 2): to him alone, the card stays up.
-// A tap on a message of ours the link doesn't know, this soon after it went up: its post may not have been answered yet.
-export const NOT_YET_TAP = "Home is still saving this card, so nothing was done yet. Tap it again in a moment.";
-const NOT_YET_MS = 5 * 60_000;
 export const DECISION_UNSAVED = "Your answer couldn't be saved, so nothing was decided yet. The card is still up: tap your answer again.";
 // His grant tap that couldn't be kept (0.18.0): to him alone, the card stays up.
 export const GRANT_UNSAVED = "Your grant couldn't be saved, so no rounds were added yet. The card is still up: tap it again.";
@@ -280,7 +277,10 @@ export function deviceTag(id: string, ids: readonly string[]): string {
   const short = id.slice(0, DEVICE_TAG_LEN);
   return ids.some((x) => x !== id && x.slice(0, DEVICE_TAG_LEN) === short) ? id : short;
 }
-// A set-up card's buttons carry its nonce, so a tap proves which set-up it answers before the card's record is there.
+// A tap on a message of ours the link doesn't know, this soon after it went up: its post may not have been answered yet.
+export const NOT_YET_TAP = "Home is still saving this card, so nothing was done yet. Tap it again in a moment.";
+const NOT_YET_MS = 5 * 60_000;
+// A set-up card's buttons carry its nonce: a tap proves which set-up it answers before the card's record is there.
 const ENROLL_CID = /^k:site:(add|no):([^:]+)(?::([^:]+))?$/;
 const siteButton = (cid: string) => cid.startsWith(ENROLL_PREFIX) || cid.startsWith(FORGET_PREFIX) || cid.startsWith(KEEP_PREFIX);
 const HOUR = 3_600_000;
@@ -4919,8 +4919,8 @@ export class Link {
     return String(msg.id);
   }
 
-  // What a tap owes Cain: saved with the tap, queued here, then off its record. One that can't be queued, or whose stop came
-  // first, is sent by the sweep, which can't tell whether it went (`again`).
+  // What a tap owes Cain: saved with the tap, queued here, then off its record. What is left of it after a failed write or a
+  // stop is sent by the sweep, which can't tell whether it went (`again`).
   private payCain(msgId: string, again = false): void {
     try {
       const s = this.d.load(), m = s.messages[msgId];
@@ -4928,7 +4928,7 @@ export class Link {
       this.d.relay((again ? "(This may be a repeat.) " : "") + m.owed);
       delete m.owed;
       this.d.save(s);
-    } catch (e) { this.log(`couldn't queue what his tap owes Cain, or note that it is; the sweep tries again: ${reason(e)}`); }
+    } catch (e) { this.log(`what his tap owes Cain isn't queued, or not noted so; the sweep tries again: ${reason(e)}`); }
   }
 
   private async enrollTap(it: any, cid: string, msgId: string): Promise<string> {
