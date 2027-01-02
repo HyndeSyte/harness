@@ -667,7 +667,7 @@ describe("the look-up in his DM never misses into a second message", () => {
     expect(r.relayed).toEqual([failed(card, "unanswered"), byItself(card, id)]);
   });
 
-  test("(u) it pages back past the time its post began, so a card under many newer messages is still found", async () => {
+  test("(u) it looks from the time its post began, so a card under hundreds of newer messages is still found, in one read", async () => {
     const r = evening({ holds: null });
     await r.link.sweep();
     const card = await approval(r);
@@ -678,13 +678,13 @@ describe("the look-up in his DM never misses into a second message", () => {
     r.failing.add(`/channels/${DM}/messages`);                        // Discord is down for 6 minutes...
     for (let i = 0; i < 6; i++) { r.later(MIN); await r.link.sweep(); }
     r.failing.clear();
-    for (let i = 0; i < 120; i++) r.his(`message ${i}`);              // ...and he wrote a lot meanwhile
+    for (let i = 0; i < 620; i++) r.his(`message ${i}`);              // ...and he wrote a lot meanwhile
     const before = r.reads();
     r.later(MIN);
     await r.link.sweep();
     expect(r.state().cards[card].shown).toBe(lost);
     expect(r.cards().length).toBe(1);
-    expect(r.reads() - before).toBe(2);                               // two pages of his DM
+    expect(r.reads() - before).toBe(1);
   });
 
   test("(v) when its buttons changed since its post began, its words alone find it, and the message gets the new buttons", async () => {

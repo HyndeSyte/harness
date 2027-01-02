@@ -213,9 +213,9 @@ async function walk(run: number, d: Dev) {
   const pick = <V>(...of: V[]): V => { x = (Math.imul(x, 1103515245) + 12345) >>> 0; return of[(x >>> 16) % of.length]; };
   const t = await make(), sent: { n: string; text: string; why?: string | null }[] = [], path = `/channels/${DM}/messages`;
   t.pin(d);
-  let post = "ok", unread = false, blind = false, removed = false;
+  let post = "ok", unread = false, removed = false;
   t.r.spy.onCall = (method, p) => {
-    if (method === "GET" && p.startsWith(`${path}?`) && unread) { blind = true; throw new Error("discord 500: unavailable"); }
+    if (method === "GET" && p.startsWith(`${path}?`) && unread) throw new Error("discord 500: unavailable");
     if (method !== "POST" || p !== path) return;
     if (post === "no") throw new Error("discord 403: Missing Access");
     if (post === "down") throw new Error("discord 500: unavailable");
@@ -226,11 +226,10 @@ async function walk(run: number, d: Dev) {
       const w = t.word(m.n);
       if (w && m.why === undefined) m.why = w.why;
       if (w && (w.state === "applied" || w.why !== m.why)) throw new Error(`told "${w.why}" after "${m.why}"`);
-      if (m.why === RESEND && !blind) throw new Error("told that home can't tell, with a DM that could be read");
     }
     for (const text of new Set(WORDS)) {
       const own = sent.filter((m) => m.text === text), there = t.posts().filter((p) => p.content === `From your site: ${text}`).length;
-      const not = own.filter((m) => m.why !== undefined && m.why !== RESEND).length;
+      const not = own.filter((m) => m.why !== undefined).length;
       if (there + not > own.length) throw new Error(`${there} in his DM and ${not} told not, of ${own.length}`);
     }
     for (const e of t.store.talk.read().entries) if (!t.r.posted[e.id] || sent.find((m) => m.n === e.nonce)!.why !== undefined) throw new Error("it went, and it didn't");
@@ -264,7 +263,6 @@ async function walk(run: number, d: Dev) {
     throw new Error(`left over: ${talk.length} in his talk, ${drops} for Cain, ${t.w.entries.length} in the queue`);
   return sent.map((m) => m.why ?? "went");
 }
-const RESEND = SITE_WHYS.resend;
 test("whatever fails or stops: a message is in his DM once and goes on, or he is told that it isn't", async () => {
   const d = await device(), bad: string[] = [], ends: Record<string, number> = {};
   for (let run = 0; run < RUNS; run++) {
@@ -272,7 +270,7 @@ test("whatever fails or stops: a message is in his DM once and goes on, or he is
   }
   expect([bad.length, bad.slice(0, 10)]).toEqual([0, []]);
   console.log(ends);
-  for (const why of ["went", RESEND, "Couldn't be delivered"]) expect(ends[why] ?? 0).toBeGreaterThan(RUNS / 50);   // every end is walked
+  for (const why of ["went", "Couldn't be delivered"]) expect(ends[why] ?? 0).toBeGreaterThan(RUNS / 50);   // every end is walked
 }, 300_000);
 
 describe("what a failed write leaves", () => {
@@ -375,7 +373,7 @@ describe("what a failed write leaves", () => {
     const t = await make(), d = await device(), now = t.r.t.now;
     t.pin(d);
     const envs = [await t.message(d, "One."), await t.message(d, "Two.")], keys = ["k1", "k2"];
-    t.store.saveState({ ...t.store.state(), stuck: Object.fromEntries(envs.map((env, i) => [keys[i], { env, seq: 1, first: now, tries: 1, next: now, why: "", settled: true }])) } as any);
+    t.store.saveState({ ...t.store.state(), stuck: Object.fromEntries(envs.map((env, i) => [keys[i], { env, seq: 1, first: now, tries: 8, next: now, why: "" }])) } as any);
     failing(t, "state", () => true);
     for (const ms of [0, 11 * MIN]) await t.round(ms);
     expect([t.h.logs.filter((l) => l.includes("couldn't save how a waiting message went")).length, t.h.alarms.length > 0]).toEqual([4, true]);

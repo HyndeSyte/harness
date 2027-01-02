@@ -19,9 +19,9 @@
 // What always holds of a message. How a try to post it ended is never noted unless Discord gave its id: every other end is
 // "not known", and every later try, and giving up, first looks in his DM (core.ts siteSent).
 //   1. Once its post has begun, it is posted again only when that look, just before, says it surely isn't there.
-//   2. "Couldn't be delivered" is said only after such a look, or when no post ever began; that home can't tell, only when
-//      the look itself can't; no word at all, only for one whose copy is known, and that one goes on to his thread and to
-//      Cain's session, whatever became of its device.
+//   2. One whose post began ends only after a look that worked. Found: it goes on to his thread and to Cain's session,
+//      whatever became of its device. Surely not there: posted again, or "Couldn't be delivered". A look that fails ends
+//      nothing: it waits, looked for again and with the alarm standing, for as long as that takes.
 //   3. One copy is one message's: never one that the thread or another posting has.
 // What stays uncertain: two messages with the same words look alike, so each gets one of the copies, not always its own; a
 // post still on its way when home looks (the next look is 30 seconds after the try or later, and Discord's nonce keeps a
@@ -48,7 +48,7 @@
 // A reply with no reply_to still never joins.
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   type Answer, bytesOf, CLOCK_SKEW_MS, DEVICE_LAPSE_MS, deviceIdOf, deviceLabel, type Enroll, enrollCode, envelopeProblem,
   NONCE_KEEP_MS, type QueueEntry, verifyAssertion, verifyDeviceSig,
@@ -58,6 +58,7 @@ import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId
 import { isMoment } from "../surface/shared/calendar";
 import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Said, type Talk } from "../surface/shared/talk";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
+import { syncFolder } from "./auth";
 import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
 import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
@@ -96,7 +97,7 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // the digest of its signed envelope: that very envelope is taken again without its clock check, and no other is.
 // stuck (review round 1): the messages that couldn't be delivered, waiting apart so the queue goes on (SiteAnswers.park).
 type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
-interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string; settled?: true }   // settled: given up, by an App before this one
+interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string }
 // A reply of Cain's that couldn't be noted in the thread, kept and tried again (handOff).
 interface Reply { tool: string; ids: string[]; reply_to?: string }
 interface Handoff extends Reply { since: number }
@@ -130,13 +131,14 @@ export const SEQ_AHEAD_MS = 24 * 3600_000;
 export interface Tokens { id: string; secret: string; token: string }
 
 // -- files ---------------------------------------------------------------------------------------------------
-export function writeSecret(path: string, text: string | Uint8Array): void {
+export function writeSecret(path: string, text: string | Uint8Array, sync: (dir: string) => void = syncFolder): void {
   const tmp = `${path}.tmp`;
   rmSync(tmp, { force: true });
   const fd = openSync(tmp, "wx", 0o600);
   try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }   // whole on disk before it takes the name
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
+  sync(dirname(path));   // and so is the name: a power cut doesn't bring the file before it back
 }
 // A file of the link's that is there and can't be read now: nothing is saved over it, and what needs it is tried again.
 export class Unread extends Error {}
@@ -267,7 +269,7 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
   unread: "Couldn't be read at home", undelivered: "Couldn't be delivered",
-  resend: "Home can't tell if it went in. Look in Discord before you send it again.", full: `${DEVICES_MAX} devices are already added` } as const;
+  full: `${DEVICES_MAX} devices are already added` } as const;
 // His message as it stands in his DM.
 const copyText = (s: Said): string => s.tap ? `Tapped on your site: ${s.text}` : s.about ? `From your site, about ${s.about}: ${s.text}` : `From your site: ${s.text}`;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
@@ -276,7 +278,7 @@ export function siteWhy(state: AnswerResult["state"], detail: string | null): st
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
-  if (detail === SITE_WHYS.full || detail === SITE_WHYS.resend) return detail;
+  if (detail === SITE_WHYS.full) return detail;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -343,7 +345,7 @@ export class SiteAnswers {
   private soonTimer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> | null = null;
   private notYet = false;
-  constructor(private d: SiteDeps) { this.unreadAt = d.now(); }
+  constructor(private d: SiteDeps) { this.unreadAt = this.began = d.now(); }
   private log(line: string) { this.d.log(`[cain] link: site answers: ${line}`); }
 
   // -- site.json ---------------------------------------------------------------
@@ -750,23 +752,19 @@ export class SiteAnswers {
       this.end([key], b.kind === "box" ? [] : [{ nonce: body.nonce, state, why }]);
       return "done";
     };
-    // How it ends when home can't settle it for an hour: as after a last try.
-    const held = { seq, end: () => this.settleTalk(seq, b, true) };
     const st = this.d.store.state(), mark = st.posting?.[key], begun = mark?.env === digest;
-    if (st.stuck?.[key]?.settled ? !last : !begun && st.nonces[key] !== undefined) return "done";
+    if (!begun && st.nonces[key] !== undefined) return "done";
     if (mark && !begun) { this.log(`entry ${seq} (${what}) reuses the nonce of a message being posted; dropped`); return "done"; }
     // Its post began, and it was checked before that: what became of it comes first, whatever became of its device since.
     let p: Posted | null = begun && isPosted(mark!.posted) ? mark!.posted : null, said: Said | null = null;
     if (begun) {
-      this.letGo = held;
       try {
         said = await this.opened(b);
         if (!said) throw new Error("it can't be read now");
         if (!p && (p = await this.d.link.siteSent!(copyText(said), key, mark!.at, this.taken(key)))) this.posted(key, p);
         // Not there yet may be still on its way: nothing is said or posted on it until a wait after the last try.
-        if (!p && Math.abs(this.d.now() - Math.max(mark!.at, this.tried.get(key) ?? 0)) < TALK_RETRY_MS) { this.failWhy = "its post may still be on its way"; return "retry"; }
+        if (!p && Math.abs(this.d.now() - Math.max(mark!.at, this.tried.get(key) ?? this.began)) < TALK_RETRY_MS) { this.failWhy = "its post may still be on its way"; return "retry"; }
       } catch (e) {
-        if (last && !p) return refuse("expired", SITE_WHYS.resend);
         this.failWhy = `whether his DM has it isn't known (${String(e).slice(0, 80)})`;
         this.log(`couldn't tell whether his DM has a message from his site (${String(e).slice(0, 80)}); looked for again later`);
         return "retry";
@@ -781,7 +779,6 @@ export class SiteAnswers {
       const signer = dev.device_key;
       const bytes = b.kind === "message" ? messageBytes(b.message) : boxBytes(b.box);
       if (!(await verifyDeviceSig(fromBase64(signer), bytes, b.sig))) return gone("is one whose signature doesn't verify");
-      this.letGo = held;
       // The device as it is now, after every wait, not the row read before it: null while it is still his. Nothing waits
       // between a recheck and what it allows; removeLapsed checks the row once more.
       const off = (): "done" | null => {
@@ -900,6 +897,7 @@ export class SiteAnswers {
     return "done";
   }
   private tried = new Map<string, number>();            // when each message's last try to post began, in this run
+  private began: number;                                // when this run did: a try of the run before may be as late as that
   private handed = new Set<string>();                   // the drops written whose end couldn't be saved yet
   private async opened(b: TalkEnvelope): Promise<Said | null> {
     const k = b.kind === "message" ? await this.d.store.talk.key(false) : null;
@@ -941,7 +939,7 @@ export class SiteAnswers {
 
   // Review round 1: a message that couldn't be delivered waits apart (site-state.json stuck), so the queue's later
   // entries and card answers go on. It is tried again after TALK_RETRY_MS, doubling, TALK_TRIES_MAX times in all; failing
-  // ALARM_AFTER_MS raises the alarm; past its last try it is settled for good as couldn't be delivered, on his site too.
+  // ALARM_AFTER_MS raises the alarm; past its last try, and surely not in his DM, it is settled for good as couldn't be delivered, on his site too.
   private park(seq: number, b: TalkEnvelope): void {
     const body = b.kind === "message" ? b.message : b.box;
     const key = talkKey(body.device, b.kind, body.nonce), now = this.d.now();
@@ -954,10 +952,9 @@ export class SiteAnswers {
   }
   private async retryStuck(): Promise<void> {
     for (const [key, s] of Object.entries(this.d.store.state().stuck ?? {})) try {
-      if (!s.settled && s.next > this.d.now()) continue;
-      // After its last try it only looks once more, a wait later, for a post that was still on its way: then it goes on as
-      // posted, or ends in words.
-      const last = !!s.settled || (s.tries >= TALK_TRIES_MAX && !isPosted(this.d.store.state().posting?.[key]?.posted));
+      if (s.next > this.d.now()) continue;
+      // After its last try it is only looked for: then it goes on as posted, or ends in words.
+      const last = s.tries >= TALK_TRIES_MAX && !isPosted(this.d.store.state().posting?.[key]?.posted);
       this.failWhy = "an error";
       let r: "done" | "retry";
       try { r = await this.settleTalk(s.seq, s.env, last); }
