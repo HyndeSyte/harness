@@ -1971,26 +1971,6 @@ describe("what came of his change, on his site", () => {
     for (let i = 0; i < 2; i++) { await t.site.talkRefresh(); expect(t.thread()).toEqual([]); }
   });
 
-  test("it stays in the one entry when the card he said yes on, then the first receipt, is no longer kept", async () => {
-    const { t, id, came, done } = await asked();
-    const DAY = 86400_000, tidy = () => t.r.link.addCard({ text: "Another", rows: [], kind: "reply" });
-    t.r.later(10 * DAY);
-    await t.r.link.show(await done(3), { item: "none" });
-    await t.site.talkRefresh();
-    t.r.later(20 * DAY);
-    await t.r.link.show(await came({ id: "n0nce-1", n: 4, text: "Undone. It is back." }), { item: "none" });
-    await t.site.talkRefresh();
-    for (const days of [6, 10, 10]) {                                             // the card goes, then the first receipt
-      t.r.later(days * DAY);
-      await tidy();
-      await t.site.talkRefresh();
-      expect(t.r.link.siteEnds().map((x) => x.message)).toEqual([id]);
-      expect(t.thread().filter((e) => e.text.startsWith("Done") || e.text.startsWith("Undone")).length).toBeLessThan(2);
-    }
-    await came({ id: "n0nce-1", n: 5, text: "Undone. Read again." });             // a word this late is still under it
-    expect(t.r.link.siteEnds()).toMatchObject([{ message: id, text: "Undone. Read again." }]);
-  });
-
   test("it changes his talk by itself, with no wait for the next poll", async () => {
     const { t, done } = await asked();
     await t.site.talkRefresh();

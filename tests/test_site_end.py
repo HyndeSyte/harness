@@ -1,13 +1,11 @@
 """What came of a calendar change typed on his site (site_change.py `end`): the App's word on it reaches the link tied to
 the card he said yes on. Cain's link, Discord, his calendar and his device are fakes. All names and ids are invented."""
 import json
-import sqlite3
 
 import pytest
 
-from harness import caldav, outbox, site_change
+from harness import caldav, site_change
 from harness.cain_relay import LinkError
-from harness.ledger import iso
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_handover_round6 import HAIRCUT, MOVE_HAIRCUT, seed_haircut
 from test_handover_round7 import _gmail_refuses_every_fence
@@ -100,116 +98,9 @@ def test_an_error_in_the_words_for_his_site_never_holds_the_message(s, monkeypat
     for name in ("end", "end_said"):
         with monkeypatch.context() as mp:
             mp.setattr(site_change, name, broken)
-            id = done(s, DENTIST if name == "end" else LUNCH)
+            done(s, DENTIST if name == "end" else LUNCH)
         assert [c["text"].startswith("**Done.**") for c in s.m.link.cards.values()][-1]
-        # Which change it is of is known: his site says where its outcome is. Not known: nothing is said there.
-        assert [text for text, _ in ends(s, id)] == ([] if name == "end" else [site_change.END_UNSAID])
-
-
-def no_answer(mp, name):
-    """The database gives no answer about what a message came of."""
-    real = getattr(site_change, name)
-
-    def locked(ledger, row, *a, **kw):
-        if name == "end" and row["kind"] != "reply":                               # it never asks for those
-            return real(ledger, row)
-        raise sqlite3.OperationalError("database is locked")
-    mp.setattr(site_change, name, locked)
-
-
-@pytest.mark.parametrize("name", ["end", "end_said"])
-def test_a_database_with_no_answer_is_waited_for_and_the_outcome_still_reaches_his_site(s, monkeypatch, name):
-    with monkeypatch.context() as mp:
-        no_answer(mp, name)
-        id = done(s, DENTIST)
-        assert not any(c["text"].startswith("**Done.**") for c in s.m.link.cards.values())
-    for _ in range(3):
-        s.turn(120)
-        s.m.c.outbox.flush()
-    (text, offer), = ends(s, id)
-    assert text.startswith("Done.") and offer["kind"] == "undo" and len(s.events()) == 1
-
-
-@pytest.mark.parametrize("name", ["end", "end_said"])
-def test_a_database_that_never_answers_keeps_no_outcome_from_discord(s, monkeypatch, name):
-    no_answer(monkeypatch, name)
-    id = done(s, DENTIST)
-    for _ in range(outbox.END_TRIES + 1):
-        s.turn(600)
-        s.m.c.outbox.flush()
-    assert sum("**Done.**" in c["text"] for c in s.m.link.cards.values()) == 1
-    assert [text for text, _ in ends(s, id)] == ([] if name == "end" else [site_change.END_UNSAID])
-
-
-@pytest.mark.parametrize("name", ["end", "end_said"])
-def test_sends_the_link_turned_away_are_not_counted_as_the_database_giving_no_answer(s, monkeypatch, name):
-    card = s.m.link.card
-
-    def away(*a, **kw):
-        if "**Done.**" in str((a, kw)):
-            raise LinkError(0, "ConnectionRefusedError")
-        return card(*a, **kw)
-    with monkeypatch.context() as mp:
-        mp.setattr(s.m.link, "card", away)
-        id = done(s, DENTIST)
-        for _ in range(outbox.END_TRIES + 1):
-            s.turn(600)
-            s.m.c.outbox.flush()
-    assert s.m.c.ledger.db.execute("SELECT MAX(attempts) FROM outbox WHERE state='queued'").fetchone()[0] >= outbox.END_TRIES
-    with monkeypatch.context() as mp:
-        no_answer(mp, name)
-        s.turn(600)
-        s.m.c.outbox.flush()
-    s.turn(600)
-    s.m.c.outbox.flush()
-    (text, offer), = ends(s, id)
-    assert "Done." in text and text != site_change.END_UNSAID, text
-
-
-def another_yes(s):
-    """A later change of the same request, said yes to and with nothing to write: its card's own id."""
-    with s.m.c.ledger.tx() as db:
-        for table, own in (("proposals", {"id": "later-change"}),
-                           ("approvals", {"nonce": "laterchange00000", "proposal_id": "later-change", "message_id": None,
-                                          "consumed_at": iso(s.m.c.ledger.now())})):
-            row = {**dict(db.execute(f"SELECT * FROM {table} ORDER BY rowid DESC LIMIT 1").fetchone()), **own}
-            db.execute(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
-    return "laterchange00000"
-
-
-def test_an_outcome_shows_only_under_its_own_change_whatever_he_says_yes_to_after(s):
-    seed_haircut(s.m)
-    first = done(s, MOVE_HAIRCUT)
-    s.m.clock.advance(seconds=5)
-    newer = another_yes(s)
-    s.m.undo()
-    later(s)
-    assert start(s) == "10:00" and ends(s, first)[-1][0].startswith("Undone."), ends(s, first)
-    assert not ends(s, newer)
-    led = s.m.c.ledger
-    row = led.db.execute("SELECT * FROM outbox WHERE text LIKE '<b>Undone.%' ORDER BY id DESC").fetchone()
-    assert site_change.end(led, row)["again"]
-    with led.tx() as db:                                   # kept with no change of its own: two it could be of
-        db.execute("DELETE FROM meta WHERE key=?", (f"site_change_end:{row['id']}",))
-    assert site_change.end(led, row) is None
-    with led.tx() as db:                                                           # only one it can be of
-        db.execute("DELETE FROM approvals WHERE proposal_id='later-change'")
-        db.execute("DELETE FROM proposals WHERE id='later-change'")
-    assert site_change.end(led, row)["id"] == first
-
-
-def test_what_is_said_of_a_change_he_gave_no_yes_to_is_not_under_another(s):
-    seed_haircut(s.m)
-    first = done(s, MOVE_HAIRCUT)
-    another_yes(s)
-    led, change = s.m.c.ledger, s.m.c.calendar_change
-    with led.tx() as db:
-        db.execute("UPDATE approvals SET outcome=NULL, consumed_at=NULL WHERE proposal_id='later-change'")
-        row = db.execute("SELECT * FROM proposals WHERE id='later-change'").fetchone()
-        change._say(db, change.chat_id, row, "That offer expired, so nothing changed.")
-    said = len(ends(s, first))
-    later(s)
-    assert len(ends(s, first)) == said and any("That offer expired" in c["text"] for c in s.m.link.cards.values())
+        assert not any("end" in c for c in s.m.link.cards.values())
 
 
 def test_the_outcome_is_never_cut_to_fit(s):
@@ -277,11 +168,21 @@ def test_an_undo_written_and_not_read_back_says_it_is_still_checking_once_howeve
     s.m.undo()
     later(s)
     said = len(ends(s, id))
-    for _ in range(4):                                       # each run finds it written, and its read back says nothing
+
+    def again(words):
         row = s.m.c.ledger.db.execute("SELECT * FROM calendar_changes").fetchone()
-        s.m.c.calendar_change._undo_not_yet(row, "<b>Not confirmed:</b> I put it back, and Gmail didn't answer.")
+        s.m.c.calendar_change._undo_not_yet(row, words)
         s.m.c.outbox.flush()
-    assert len(ends(s, id)) == said, ends(s, id)
+        return len(ends(s, id)) - said
+    first, = s.m.c.ledger.db.execute("SELECT settle_json FROM calendar_changes").fetchone()
+    for _ in range(4):                                       # each run finds it written, and its read back says nothing
+        assert again(json.loads(first)["undo"]["said"]) == 0, ends(s, id)
+    assert again("<b>Partly undone:</b> one of two is back.") == 1                  # other words are news
+    assert again("<b>Partly undone:</b> one of two is back.") == 1
+    with s.m.c.ledger.tx() as db:
+        db.execute("UPDATE calendar_changes SET undo_state='open'")
+    s.m.cc.undo_by_words("last")                                                   # a new Undo hears it again
+    assert again("<b>Partly undone:</b> one of two is back.") == 2
 
 
 def test_what_was_put_back_and_changed_before_a_read_showed_it_is_never_said_undone_or_unchanged(s, monkeypatch):

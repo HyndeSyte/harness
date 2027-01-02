@@ -2,7 +2,7 @@
 once, or none where all of it can't be shown to go back. Cain's link, Discord, his calendar and his device are fakes. All
 names, keys and ids are invented."""
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -114,6 +114,124 @@ def test_undone_by_his_words_to_cain_the_undo_on_his_site_does_nothing_more(s, m
     assert undo(s, id)["status"] == "undone"
     later(s)
     assert len(sent) == 1
+
+
+def partly(s):
+    """Only the Gmail part of it goes through."""
+    s.m.icloud.force_status = 403
+    id = done(s, PT)
+    later(s, 2)
+    s.m.icloud.force_status = None
+    assert s.m.gmail_times(PT_ID) == ("11:30", "12:30") and site_change.NO_UNDO_PART in ends(s, id)[-1][0]
+    return id
+
+
+def asked_which(s):
+    """He says "undo that", and is asked which: the message as he sees it."""
+    out = s.m.undo()
+    assert out["status"] == "which" and "Nothing was undone" in out["said"], out
+    later(s, 2)
+    return s.m.seen()[-1]
+
+
+@pytest.mark.parametrize("newest", ["whole", "part"])
+def test_undo_that_with_two_it_could_be_changes_nothing_and_asks_which(s, monkeypatch, newest):
+    for make in (partly, lambda s: done(s, DENTIST))[::1 if newest == "whole" else -1]:
+        make(s)
+        s.m.clock.advance(seconds=5)
+    sent = writes(s, monkeypatch)
+    card = asked_which(s)
+    assert not sent and len(s.events()) == 1 and s.m.gmail_times(PT_ID) == ("11:30", "12:30")
+    lines = card.splitlines()
+    assert card.startswith("Which one?") and len(lines) == 3, card
+    assert "Dentist" in lines[1 if newest == "whole" else 2] and "PT" in lines[2 if newest == "whole" else 1], card
+    assert all("today" in line for line in lines[1:]), card
+    s.m.tap("Undo 2" if newest == "whole" else "Undo 1")                           # the part: it, and not the other
+    later(s, 2)
+    assert s.m.gmail_times(PT_ID) == ("12:00", "13:00") and len(s.events()) == 1, s.m.seen()[-1]
+
+
+def test_undo_that_takes_the_one_of_this_week_and_not_the_one_made_last(s):
+    partly(s)
+    s.m.clock.advance(seconds=5)
+    done(s, DENTIST)
+    from harness.ledger import iso
+    with s.m.c.ledger.tx() as db:                                                  # the last one, left alone for 8 days
+        db.execute("UPDATE calendar_changes SET updated_at=? WHERE rowid=(SELECT max(rowid) FROM calendar_changes)",
+                   (iso(s.m.c.ledger.now() - timedelta(days=8)),))
+    s.m.undo()
+    later(s, 2)
+    assert s.m.gmail_times(PT_ID) == ("12:00", "13:00") and len(s.events()) == 1, s.m.seen()[-1]
+
+
+def test_the_one_he_picks_is_no_longer_open_and_nothing_else_is_undone(s, monkeypatch):
+    partly(s)
+    s.m.clock.advance(seconds=5)
+    done(s, DENTIST)
+    asked_which(s)
+    asked_which(s)
+    s.m.tap("Undo 1")
+    later(s, 2)
+    assert not s.events()
+    sent = writes(s, monkeypatch)
+    s.m.tap("Undo 1")                                                              # on the message before
+    later(s, 2)
+    assert not sent and s.m.gmail_times(PT_ID) == ("11:30", "12:30")
+    assert s.m.undo()["status"] != "which"                                         # one is left: no question
+    later(s, 2)
+    assert s.m.gmail_times(PT_ID) == ("12:00", "13:00")
+
+
+def test_a_change_older_than_its_undo_button_is_no_choice_beside_a_new_one_and_two_such_are(s):
+    done(s, LUNCH)
+    s.m.clock.advance(seconds=5)
+    done(s, DENTIST)
+    led, old = s.m.c.ledger, "2020-01-01T00:00:00+00:00"
+    with led.tx() as db:
+        db.execute("UPDATE calendar_changes SET updated_at=?", (old,))
+    assert asked_which(s).startswith("Which one?")
+    with led.tx() as db:
+        db.execute("UPDATE calendar_changes SET updated_at=? WHERE rowid=(SELECT MAX(rowid) FROM calendar_changes)",
+                   (site_change_now(s),))
+    s.m.undo()
+    later(s, 2)
+    assert s.events("Lunch") and not s.events()
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_undo_both_with_one_already_undone_says_which_is_and_which_was(s, before):
+    done(s, LUNCH)
+    s.m.clock.advance(seconds=5)
+    done(s, DENTIST)
+    cc = s.m.c.calendar_change
+    with s.m.c.ledger.tx() as db:
+        both = " ".join(r[0] for r in db.execute("SELECT proposal_id FROM calendar_changes ORDER BY rowid"))
+        buttons, binds = cc._undo_button(db, both, "Undo both")
+        cc._say(db, cc.chat_id, None, "Both?", buttons=buttons, binds=binds)
+    s.m.c.outbox.flush()
+    if before:
+        s.m.tap("Undo")                                                            # the newest receipt's own: the dentist
+        later(s, 2)
+        assert s.events("Lunch") and not s.events()
+    s.m.tap("Undo both")
+    later(s)
+    said = next(t for t in reversed(s.m.seen()) if t.startswith("Undoing"))
+    later(s, 2)
+    assert not s.events() and not s.events("Lunch")
+    if not before:
+        assert "Undoing it now." in said
+        return
+    now, was = said.split("No longer open to undo")
+    assert "Lunch" in now and "Dentist" not in now and "Dentist" in was and "Lunch" not in was, said
+
+
+def test_a_used_button_that_asked_for_nothing_says_it_didnt_start(s, monkeypatch):
+    id = done(s, DENTIST)
+    with monkeypatch.context() as mp:
+        mp.setattr(site_change.commands, "is_paused", lambda ledger: True)
+        s.m.tap("Undo")
+    out = undo(s, id)
+    assert (out["status"], out["him"]) == ("error", site_change.UNDO_NOT_BEGUN), out
 
 
 def test_an_event_changed_since_is_left_as_it_is_and_undo_isnt_offered_again(s, monkeypatch):
@@ -486,7 +604,7 @@ def test_a_tap_cut_off_is_settled_by_what_the_records_say(s, monkeypatch):
     later(s)
     assert len(s.events()) == 1
 
-    def used_only(p):                                                              # used, and the undo never asked for
+    def used_only(p):                                       # used before it was kept what a button asked for
         with s.m.c.ledger.tx() as db:
             db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=? WHERE nonce=?",
                        (site_change_now(s), int(p["id"]), choices.parse(p["custom_id"][2:])))
@@ -498,7 +616,7 @@ def test_a_tap_cut_off_is_settled_by_what_the_records_say(s, monkeypatch):
     with s.m.c.ledger.tx() as db:                                                  # the change was looked at since
         db.execute("UPDATE calendar_changes SET updated_at=?", (site_change_now(s),))
     out = s.m.handover(paired=OWNER, message=s.last)
-    assert (out["status"], out["him"]) == ("error", site_change.UNDO_NOT_BEGUN), out
+    assert (out["status"], out["him"]) == ("error", site_change.UNDO_UNSURE), out
     later(s)
     assert len(s.events()) == 1
 

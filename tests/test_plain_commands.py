@@ -964,7 +964,9 @@ def test_two_undo_that_in_a_row_undo_one_change(m):
     assert m.tells("PT moved to 11:30 today", ask(MOVE_PT))["status"] == "executed"
     assert m.gmail_times(PT_ID) == ("11:30", "12:30")
     first = m.cc.undo_by_words("last")
-    assert first[0] == "undoing" and first[2] is not None
+    assert first[0] == "which" and first[2] is None                 # two it could be: he is asked
+    newest, = m.ledger.db.execute("SELECT proposal_id FROM calendar_changes ORDER BY rowid DESC").fetchone()
+    assert m.cc.on_choice("calendar_change_undo", newest) == "Undoing it now."
     second = m.cc.undo_by_words("last")                     # while the first is still requested
     assert second == ("undoing", "That undo is already under way.", None)
     for _ in range(4):

@@ -14,7 +14,6 @@ import html
 import json
 import logging
 import re
-import sqlite3
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -53,8 +52,6 @@ def _plain(text: str) -> str:
 # Eighteenth round: Cain's link refuses a card that tells him to use a button it doesn't carry, with this reason
 # (cain/rootfs/opt/cain/link/core.ts): `the card names "Go ahead", which it doesn't carry`.
 _LINK_REFUSED = re.compile(r"the card names (.+), which it doesn't carry")
-
-END_TRIES = 4      # sends held back by the database alone; then it goes without his site's part
 
 
 def refused_labels(e: ChatError) -> list[str]:
@@ -231,7 +228,6 @@ class Outbox:
         # made (attempt token -> when), so a wall clock step can't lapse a live send or keep a dead one; a mark from
         # another run is taken back at the start anyway, and one with no reading here falls back to the ledger's time.
         self._inflight: dict[str, float] = {}
-        self._unanswered: dict[int, int] = {}      # message -> END_TRIES used
         self.record = None               # 0.29.0: the outward record (outward.py), set at the start; None: none kept
 
     # Twentieth round: the fixed card for a refusal: fixed words only, no quoted message and nothing the model or a
@@ -848,9 +844,8 @@ class Outbox:
             except Exception as e:           # noqa: BLE001: its buttons then run out from their queueing, as before
                 log.warning("couldn't restart the school-runs card's expiry: %s", type(e).__name__)
         mark = self._mark(row)               # its key in the outward record (0.29.0)
-        end = None
+        end = self._end(row)
         try:
-            end = self._end(row)
             # One operation, one id at the link across every retry, though the text may gain its
             # "Delayed" line: the row and when it was written (unique even if the database is new).
             mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds),
@@ -1038,15 +1033,11 @@ class Outbox:
             return []
 
     def _end(self, row) -> dict | None:
-        """The change typed on his site this message says the outcome of (site_change.end), or None. While the
-        database gives no answer it is tried again, END_TRIES times, then goes for Discord alone."""
+        """The change typed on his site this message says the outcome of (site_change.end), or None."""
         try:
             from . import site_change
             return site_change.end(self.ledger, row)
         except Exception as e:           # noqa: BLE001: the message goes without it, and is read in Discord
-            if isinstance(e, sqlite3.Error) and self._unanswered.get(row["id"], 0) < END_TRIES:
-                self._unanswered[row["id"]] = self._unanswered.get(row["id"], 0) + 1
-                raise ChatError(0, "the outcome for his site couldn't be read yet") from e
             log.warning("couldn't tie a message to his site (%s)", type(e).__name__)
             return None
 
@@ -1111,11 +1102,7 @@ class Outbox:
             from . import site_change
             try:
                 lapse["end"] = site_change.end_said(self.ledger, end, text, buttons, lapse.get("site"), self.tz)
-            except Exception as e:           # noqa: BLE001: his site is then pointed to the message in Discord
-                if isinstance(e, sqlite3.Error) and self._unanswered.get(end["n"], 0) < END_TRIES:
-                    self._unanswered[end["n"]] = self._unanswered.get(end["n"], 0) + 1
-                    raise ChatError(0, "the outcome for his site couldn't be worded yet") from e
-                lapse["end"] = {"id": end["id"], "n": end["n"], "text": site_change.END_UNSAID}
+            except Exception as e:           # noqa: BLE001: the message goes without it
                 log.warning("couldn't word a change's outcome for his site (%s)", type(e).__name__)
         if op:
             lapse["op"] = op
