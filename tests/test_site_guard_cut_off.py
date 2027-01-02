@@ -375,8 +375,7 @@ def test_one_done_before_the_records_were_put_back_holds_until_it_is_done_again(
     if journal != "takes the line":
         fails_next(tap, "journal_intent")
         tap.turns(1)
-        assert tap.said() == [WAITS] and tap.off() == (tap.which != "Go on")
-        tap.last += 1
+        assert tap.said() == [] and tap.off() == (tap.which != "Go on")      # one turn: nothing to tell yet
     tap.turns(2)
     assert tap.off() == (tap.which != "Go on") and tap.said() == []
     tap.restart()                                            # an ordinary start
