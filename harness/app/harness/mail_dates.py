@@ -72,7 +72,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates, signatures, site_guard
+from . import caldav, choices, drive, google_cal, handover, imip, mail_gate, net, policy, render, school_dates, signatures, site_guard
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -222,6 +222,8 @@ UNDO_OF = "mail_undo_of:"             # + a row's key: the message whose Undo as
 MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
 MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}, and
 #                                       "tried" and its "mark" before the move is sent
+STALE = "It changed on your calendar since the last card, so it needs a new tap."
+REAL_MARK = "real"                    # on a note the App made busy or gave an address: the version it was before
 MOVE_MARK = "move"                    # that mark, on the event itself
 UNDO_WAIT = "mail_undo_wait:"         # + that message: unread since, or "told"
 WAITS = "waits"                       # his Apply may not go on, and there is no chat to ask him again in: nothing is written
@@ -245,6 +247,7 @@ STALE_EVERY = timedelta(minutes=10)   # how often a live Family card is checked 
 CARD_KINDS = ("mail_dates_family", "mail_dates_skip", "mail_dates_gmail")
 CHECK_WAIT = timedelta(hours=1)       # an Apply whose calendars can't be read this long goes back to its card
 ADDING = "mail_adding_at:"            # + a row's key: when his Apply moved it to to_family
+HANDED = "mail_handed:"               # + a row's key: his site's Apply was handed on, so it can't be left off any more
 # His whole reply, trimmed, saying the date is his own: his Leave it, never a write anywhere.
 _MINE_REPLIES = frozenset({"it's for me", "that's for me", "this is for me", "it's mine", "that's mine", "mine",
                            "it's my appointment", "that's my appointment", "my own"})
@@ -1879,10 +1882,11 @@ class MailDates:
                 if ours and e.get("summary") == want["summary"] and google_cal.same_span(e, want):
                     said = (f"{named} is at its new time. Something else on it changed since, so I left it as it "
                             "is now.")
-        if old is not None and site_guard.why_button(self.ledger, "mail_dates_move", row["key"]):
+        gone = old is not None and site_guard.why_button(self.ledger, "mail_dates_move", row["key"])
+        if gone or old is not None and asked.get("stale"):
             if self.chat_id is None:
                 return WAITS
-            self._ask_move(row, old, day, asked["etag"], "\n" + site_guard.BACK)
+            self._ask_move(row, old, day, asked.get("stale") or asked["etag"], "\n" + (site_guard.BACK if gone else STALE))
             return True
         if old is not None:
             mark = asked.get("mark") or secrets.token_hex(8)
@@ -1992,24 +1996,40 @@ class MailDates:
             if state == "unknown":
                 return                             # next tick
             f = Found(row["what"], day, row["kind"])
+            was = (((e or {}).get("extendedProperties") or {}).get("private") or {}).get(REAL_MARK)
+            if was and e.get("status") != "cancelled" and google_cal.note_as_written(
+                    e, title(f), day, start, place=place or row["shown"], busy=True):
+                self._made_real(row, f, place, was, {"stale": e.get("etag"), "tried": False})    # only its answer was lost
+                continue
             if state != "ok" or e.get("status") == "cancelled" or not google_cal.note_as_written(
                     e, title(f), day, start, place=row["shown"], busy=row["busy"] == BUSY):
                 self._mark(row["key"], HIS, row["shown"])      # gone, or his now
                 continue
             out = self.google.change(address, row["event_id"],
-                                     {"transparency": "opaque", **({"location": place} if place else {})},
+                                     {"transparency": "opaque", **({"location": place} if place else {}),
+                                      "extendedProperties": {"private": {**google_cal.NOTE_MARK, REAL_MARK: e.get("etag")}}},
                                      e.get("etag"))
             if out.kind == "unknown":
                 return
-            if out.kind == "ok":
-                self._mark(row["key"], BUSY, place)
-                if row["busy"] == 0:               # written free before: the next digest names it
-                    self.ledger.event("mail_date_real", {"title": title(f), "day": row["day"],
-                                                         "at": _at(row), "place": place})
+            if out.kind == "ok" and out.etag:
+                self._made_real(row, f, place, e.get("etag"), {"etag": out.etag})
             elif out.kind == "changed":
                 self._mark(row["key"], HIS, row["shown"])
             else:
                 return                             # Google is having trouble: next tick
+
+    def _made_real(self, row, f: Found, place: str, was: str | None, now: dict) -> None:
+        """That change is on his calendar, saved at once. A move card that showed `was`, the version before it, goes by the
+        one Google's answer named; `stale`, only read since (that answer was lost): the card asks him again (_move_asked)."""
+        with self.ledger.tx() as db:
+            for m in db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (MOVE_ASKED + "%",)).fetchall():
+                asked = json.loads(m["value"])
+                if was and asked.get("old") == row["key"] and asked.get("etag") == was:
+                    self.ledger.set_meta(m["key"], json.dumps({**asked, **now}), db)
+            db.execute("UPDATE mail_dates SET busy=?, shown=? WHERE key=?", (BUSY, place, row["key"]))
+            if row["busy"] == 0:                   # written free before: the next digest names it
+                self.ledger.event("mail_date_real", {"title": title(f), "day": row["day"], "at": _at(row),
+                                                     "place": place}, db=db)
 
     def _mark(self, key: str, busy: int, shown: str) -> None:
         with self.ledger.tx() as db:
@@ -2416,7 +2436,8 @@ class MailDates:
 
     def _offers(self, db, key: str, message_id: int, kind: str | None = None) -> bool:
         """Review round 2: whether this posted message is the date's live card (his chat, not used up, not expired),
-        offering this choice when one is named. Read in the transaction that acts on it."""
+        offering this choice when one is named. Read in the transaction that acts on it. A card a tap on his site used up
+        counts too while its date isn't settled and no newer card asks: what he says here is later than that tap."""
         kinds = (kind,) if kind else CARD_KINDS
         marks = ",".join("?" * len(kinds))
         now = self.ledger.now()
@@ -2425,7 +2446,14 @@ class MailDates:
                             (key, self.chat_id, message_id, *kinds)).fetchall():
             if datetime.fromisoformat(c["expires_at"]) > now:
                 return True
-        return False
+        every = ",".join("?" * len(CARD_KINDS))
+        newest = db.execute(f"SELECT chat_id, message_id FROM choices WHERE target=? AND kind IN ({every})"
+                            " ORDER BY rowid DESC LIMIT 1", (key, *CARD_KINDS)).fetchone()
+        return newest is not None and tuple(newest) == (self.chat_id, message_id) and db.execute(
+            f"SELECT 1 FROM choices c JOIN mail_dates m ON m.key=c.target WHERE c.target=? AND c.chat_id=? AND c.message_id=?"
+            f" AND c.kind IN ({marks}) AND m.state IN ('ask','to_family') AND EXISTS (SELECT 1 FROM choices t WHERE"
+            " t.target=c.target AND t.message_id=c.message_id AND t.consumed_update_id>=? AND t.consumed_update_id<?)",
+            (key, self.chat_id, message_id, *kinds, handover.SITE_ID_MIN, handover.SITE_ID_MAX)).fetchone() is not None
 
     def on_words(self, message_id: int, text: str):
         """0.28.10: his word reply to a Family card from his mail (handed over by Cain): (status, what to say), or None
@@ -2452,8 +2480,10 @@ class MailDates:
             with self.ledger.tx() as db:
                 if not self._offers(db, row["key"], message_id, "mail_dates_skip"):
                     return "not a change", NOT_CURRENT
-                if not self._move_state(row["key"], "ask", "skipped", db):
+                handed = self.ledger.get_meta(HANDED + row["key"]) is not None      # it goes on Family now, whatever he says
+                if not any(self._move_state(row["key"], was, "skipped", db) for was in ("ask", "to_family")[:2 - handed]):
                     return "not a change", render.plain(self._outcome(row["key"]))
+                db.execute("DELETE FROM meta WHERE key=?", (ADDING + row["key"],))
                 self._retire_card(row["key"], db)
                 self.ledger.event("mail_date_left", {"day": row["day"], "at": "words"}, db=db)
             return "not a change", LEFT_OFF
@@ -2482,7 +2512,7 @@ class MailDates:
                 return self._outcome(key), False
             if card is not None:                   # his words decided: no earlier tap's device stands for them
                 db.execute("UPDATE choices SET consumed_at=?, consumed_update_id=0 WHERE kind='mail_dates_family' AND"
-                           " target=? AND message_id=? AND consumed_at IS NULL", (iso(self.ledger.now()), key, card))
+                           " target=? AND message_id=?", (iso(self.ledger.now()), key, card))
             self._retire_card(key, db)
             if seen:
                 self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "apply"}, db=db)
@@ -2525,7 +2555,7 @@ class MailDates:
                 with self.ledger.tx() as db:
                     if not self._move_state(key, "to_family", "known", db):
                         continue
-                    db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+                    db.execute("DELETE FROM meta WHERE key IN (?,?)", (ADDING + key, HANDED + key))
                     self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "apply"}, db=db)
                     if self.chat_id is not None:
                         self.ledger.enqueue(chat_id=self.chat_id, kind="reply",
@@ -2536,10 +2566,16 @@ class MailDates:
                 self._back_to_ask(row, f, site_guard.BACK, "mail_date_device")
                 continue
             start = self._start_at(row, f.day) if f.at else None
+            if site_guard.from_site(self.ledger, *button):
+                with self.ledger.tx() as db:
+                    if not db.execute("SELECT 1 FROM mail_dates WHERE key=? AND state='to_family'",
+                                      (key,)).fetchone():
+                        continue                       # he said it's his since
+                    self.ledger.set_meta(HANDED + key, "1", db)
             if self.to_family(title(f), f.day, start, button):
                 with self.ledger.tx() as db:
                     self._move_state(key, "to_family", "family", db)
-                    db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+                    db.execute("DELETE FROM meta WHERE key IN (?,?)", (ADDING + key, HANDED + key))
 
     def _unchecked(self, row, f: Found) -> None:
         """An Apply whose calendars can't be read: it waits; after CHECK_WAIT it goes back to ask, once, with its
@@ -2562,7 +2598,7 @@ class MailDates:
         with self.ledger.tx() as db:
             if not self._move_state(key, "to_family", "ask", db):
                 return
-            db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+            db.execute("DELETE FROM meta WHERE key IN (?,?)", (ADDING + key, HANDED + key))
             self._retire_card(key, db)
             self._post_card(row, f"<b>From your mail, for the Family calendar?</b>\n{named}\n{why}",
                             (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip")), db)

@@ -7,7 +7,7 @@ import pytest
 from harness import choices, google_cal, render, site_guard
 from harness.engines import EngineResult
 from harness.ledger import iso
-from harness.mail_dates import (MAX_TO_ENGINE, WAITS, MailDates, Message, clean, parse_items, picked,
+from harness.mail_dates import (BUSY, HIS, MAX_TO_ENGINE, MOVE_ASKED, WAITS, MailDates, Message, clean, parse_items, picked,
                                 text_of, title, Found)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from fakes import own, SyncExecutor, used
@@ -1287,6 +1287,140 @@ def test_apply_moves_the_note_its_card_named(g, monkeypatch):
     assert _move_now(g, key, day) is True
     assert g.google.events[notes["2026-11-13"]]["start"] == {"date": "2026-11-20"}
     assert g.google.events[notes["2026-12-11"]]["start"] == {"date": "2026-12-11"}
+
+
+@pytest.mark.parametrize("his", [False, True])
+def test_an_address_the_app_adds_while_a_move_card_waits_isnt_taken_for_his_change(g, his):
+    rig_mail(g, [msg(1, "Your service appointment", sender=DEALER)],
+             {"Your service appointment": [{**VAN[0], "address": ""}], "Service reminder": VAN,
+              "Appointment rescheduled": [{**VAN[0], "address": "", "date": "2026-11-20", "rescheduled": True}]})
+    read(g)
+    g.box.messages.append(msg(2, "Appointment rescheduled", sender=DEALER))
+    read(g)
+    key = g.ledger.db.execute("SELECT key FROM mail_dates WHERE state='ask_move'").fetchone()[0]
+    uid, _ = appt_of(g)
+    if his:
+        g.google.hand_edit(uid, colorId="5")                            # his, before the App's own
+    g.box.messages.append(msg(3, "Service reminder", sender=DEALER))
+    read(g)
+    assert appt_of(g)[1]["location"] == PLACE
+    assert g.md.on_choice(*used(g.ledger, "mail_dates_move", key)).startswith("Moving ")
+    g.md.run(paused=False)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == ("2026-11-13" if his else "2026-11-20")
+
+
+@pytest.mark.parametrize("his", ["", "since", "not landed"])
+def test_an_address_the_app_added_whose_answer_was_lost_is_the_apps_own(g, monkeypatch, his):
+    rig_mail(g, [msg(1, "Your service appointment", sender=DEALER)],
+             {"Your service appointment": [{**VAN[0], "address": ""}], "Service reminder": VAN,
+              "Appointment rescheduled": [{**VAN[0], "address": "", "date": "2026-11-20", "rescheduled": True}]})
+    read(g)
+    g.box.messages.append(msg(2, "Appointment rescheduled", sender=DEALER))
+    read(g)
+    key = g.ledger.db.execute("SELECT key FROM mail_dates WHERE state='ask_move'").fetchone()[0]
+    uid, real = appt_of(g)[0], g.client.change
+    monkeypatch.setattr(g.client, "change", lambda *a: (his == "not landed" or real(*a)) and google_cal.Outcome("unknown", ""))
+    g.box.messages.append(msg(3, "Service reminder", sender=DEALER))
+    read(g)
+    monkeypatch.setattr(g.client, "change", real)
+    if his == "since":
+        g.google.hand_edit(uid, description="bring the key")
+    elif his:
+        g.google.hand_edit(uid, location=PLACE)                         # he typed the same address himself
+    g.md.run(paused=False)
+    row = _by_event(g, uid)
+    assert (row["busy"], row["shown"]) == ((HIS, "") if his else (BUSY, PLACE))
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"      # what is on it now was only read: he is asked again
+    g.c.outbox.flush()
+    if his:
+        assert "changed since the card" in g.bot.sent[-1][1]
+        return
+    assert "so it needs a new tap" in g.bot.sent[-1][1] and "From your mail, a new date" in g.bot.sent[-1][1]
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+
+
+def _apply_again(g, key):
+    g.md.on_choice(*used(g.ledger, "mail_dates_move", key))
+    g.md.run(paused=False)
+
+
+def _card_then_an_address(g, monkeypatch, *, then=None, free=False):
+    """A move card is up, and the App gives its appointment an address (or, `free`, makes it busy). `then` runs right
+    after that write on Google."""
+    rig_mail(g, [msg(1, "Your service appointment", sender=DEALER)],
+             {"Your service appointment": [{**VAN[0], "address": ""}], "Service reminder": VAN,
+              "Appointment rescheduled": [{**VAN[0], "address": "", "date": "2026-11-20", "rescheduled": True}]})
+    read(g)
+    g.box.messages.append(msg(2, "Appointment rescheduled", sender=DEALER))
+    read(g)
+    key = g.ledger.db.execute("SELECT key FROM mail_dates WHERE state='ask_move'").fetchone()[0]
+    uid, real = appt_of(g)[0], g.client.change
+    if free:                                                            # as one written before they were made busy
+        g.google.events[uid]["transparency"] = "transparent"
+        with g.ledger.tx() as db:
+            db.execute("UPDATE mail_dates SET busy=0 WHERE event_id=?", (uid,))
+
+    def change(*a):
+        out = real(*a)
+        if then is not None:
+            then(uid)
+        return out
+    monkeypatch.setattr(g.client, "change", change)
+    if free:
+        g.md.run(paused=False)
+    else:
+        g.box.messages.append(msg(3, "Service reminder", sender=DEALER))
+        read(g)
+    monkeypatch.setattr(g.client, "change", real)
+    return key, uid
+
+
+def test_his_change_right_after_the_apps_own_is_never_taken_for_the_apps(g, monkeypatch):
+    """The card goes by the version Google's answer named, never by one read after it: that one has his colour on it."""
+    key, uid = _card_then_an_address(g, monkeypatch, then=lambda uid: g.google.hand_edit(uid, colorId="5"))
+    assert g.google.events[uid]["location"] == PLACE and _by_event(g, uid)["busy"] == BUSY
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    g.c.outbox.flush()
+    assert "the event changed" in g.bot.sent[-1][1]
+
+
+@pytest.mark.parametrize("his", [False, True])
+@pytest.mark.parametrize("stop", ["after the write", "at the card", "at the digest's line"])
+def test_a_stop_anywhere_in_the_apps_own_change_leaves_all_of_it_to_the_next_look(g, monkeypatch, stop, his):
+    """The card, the row and the digest's line are one save. Cut short, none of them is there; the next look finds the
+    change on the event and saves them together, and the card asks again, for what was read isn't what was answered."""
+    real = {"set_meta": g.ledger.set_meta, "event": g.ledger.event}
+
+    def cut(uid):
+        def fails(name, only):
+            def f(what, *a, **k):
+                if str(what).startswith(only):
+                    raise OSError("disk full")
+                return real[name](what, *a, **k)
+            return f
+        if stop == "after the write":
+            raise OSError("the App stopped")
+        name, only = ("set_meta", MOVE_ASKED) if stop == "at the card" else ("event", "mail_date_real")
+        monkeypatch.setattr(g.ledger, name, fails(name, only))
+    key, uid = _card_then_an_address(g, monkeypatch, then=cut, free=True)
+    for name, f in real.items():
+        monkeypatch.setattr(g.ledger, name, f)
+    assert g.google.events[uid]["transparency"] == "opaque"             # it did land
+    lines = "SELECT COUNT(*) FROM events WHERE kind='mail_date_real'"
+    assert _by_event(g, uid)["busy"] == 0 and g.ledger.db.execute(lines).fetchone()[0] == 0
+    if his:
+        g.google.hand_edit(uid, colorId="5")
+    g.md.run(paused=False)
+    assert _by_event(g, uid)["busy"] == BUSY and g.ledger.db.execute(lines).fetchone()[0] == 1
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    g.c.outbox.flush()
+    assert "so it needs a new tap" in g.bot.sent[-1][1]
+    _apply_again(g, key)
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
 
 
 def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g, monkeypatch):

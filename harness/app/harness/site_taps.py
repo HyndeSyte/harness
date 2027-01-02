@@ -237,8 +237,8 @@ class Taps:
         if had is None or had.word != "sending":
             return had
         kept = json.loads(self.ledger.get_meta(f"site_tap:{name}").split(" ", 1)[1])["tap"]
-        kind = self.kinds.get(kept["kind"])
-        return (kind.came(Tap(**{**kept, "at": datetime.fromisoformat(kept["at"])})) if hasattr(kind, "came") else None) or had
+        kind, tap = self.kinds.get(kept["kind"]), Tap(**{**kept, "at": datetime.fromisoformat(kept["at"])})
+        return (kind.came(tap) if hasattr(kind, "came") else None) or (kind.idle(tap) if hasattr(kind, "idle") else None) or had
 
     def _no(self, tap: Tap, copy: str, got: Word) -> Word:
         """Not taken, and kept under its one-time id: the same tap can't be taken later, after he was told it wasn't."""

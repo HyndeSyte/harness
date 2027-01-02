@@ -50,7 +50,9 @@ REMOVE_LABEL, GO_ON_LABEL = "Remove this device", "Go on"
 NOTHING_LANDED = frozenset(("refused", "failed", "not_landed", "stale", "changed", "gone", "exists", "fence_refused",
                             "whole_series", "rule_changed", "auth", "mismatch", "no_credentials", "no_key", "denied"))
 UNDER_WAY = ("sending", "settling", "unverified")      # these count however old they are
-RECENT = "(value>? OR value NOT GLOB '2[0-9][0-9][0-9]-*')"   # one with no time to read counts
+# One whose time isn't there whole, its zone included, counts.
+_N = "[0-9]"
+RECENT = f"(value>? OR value NOT GLOB '2{_N * 3}-{_N * 2}-{_N * 2}T{_N * 2}:{_N * 2}:{_N * 2}*+{_N * 2}:{_N * 2} *')"
 
 # Each follows "because", and a full stop follows it.
 REMOVED = "it came from a device that may not change your calendar any more"
@@ -104,7 +106,7 @@ def _by(ledger, proposal: str, over=()) -> dict:
     cards = {r[0] for r in ledger.db.execute("SELECT consumed_update_id FROM approvals WHERE proposal_id=? AND "
                                              "consumed_update_id IS NOT NULL", (proposal,)).fetchall()}
     here = {c for c in cards if not _outside(c)}
-    if by and by.get("press") in here and device_id(by.get("device")):
+    if by and isinstance(by.get("press"), int) and by["press"] in here and device_id(by.get("device")):
         return by
     if cards:                    # his tap in Discord only when all are from outside
         return NOBODY if len(here) > 1 else _press(ledger, here.pop()) if here else {}
@@ -359,9 +361,22 @@ class Guard:
         return device_id(own if own is not None else self.ledger.get_meta(
             f"site_from:{self.ledger.get_meta(f'job_parent:{job}') or job}"))
 
+    def _mark_off(self) -> None:
+        """Once per start: a device he removed before the mark beside its row was kept gets that mark now."""
+        devices = _devices(self.ledger)
+        with self.ledger.tx() as db:
+            for (key,) in db.execute("SELECT key FROM meta WHERE key>='site_device:' AND key<'site_device;'").fetchall():
+                device = key.split(":", 1)[1]
+                if devices._row(device).get("state") == "off":
+                    db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?,?)",
+                               (f"site_device_off:{device}", self.ledger.now().isoformat()))
+        self._marked = True
+
     def tick(self) -> None:
         """Each turn: he hears of a pause until Discord took the message, and a removal cut off is finished. Looked for after
         a start, a pause (over) and a removal, so a turn with none costs no read."""
+        if not getattr(self, "_marked", False):
+            self._mark_off()
         if getattr(self.ledger, "pauses_told", False) or self._next and timedelta(0) < self._next - self.ledger.now() <= AGAIN:
             return
         devices, all_done = _devices(self.ledger), True

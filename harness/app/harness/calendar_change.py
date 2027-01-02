@@ -2468,10 +2468,8 @@ class CalendarChange:
         # other way round (it's there now) writes nothing, and the receipt names what's there.
         if kept.get("already", 0) > sum(1 for part in parts if part.already):
             return "what's on the calendar in that slot changed since the card."
-        # Typed on his site: no write that wasn't in the plan his card was made from, which his device signed.
-        if "plan" in kept and any(w not in kept["plan"] for w in site_change.plan_of(parts)):
-            return "it would now write something that card didn't say."
-        return ""
+        # Typed on his site: the very writes of the plan his card was made from, which his device signed.
+        return site_change.unlike(kept, parts, bool(skip)) if "plan" in kept else ""
 
     def _ended_missing(self, proposal_id: str, parts: list[Part]) -> list[str]:
         """0.26.3, round 2: an ended copy the card named that the run's read no longer finds with its Gmail event

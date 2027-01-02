@@ -414,14 +414,16 @@ class Runner:
             self._offer(job, d, {"changes": run}, receipt, [], seen.lines if seen else None, seen=seen,
                         replaced=False, new_family=True)
         # Typed on his site: one change to a card, each with its own tap, result and Undo (a request of its own).
-        cards = [([c], cc.preview_quiet(job, {"changes": [c]})) for i, c in enumerate(decide) if c not in decide[:i]] if site else []
-        # One that isn't possible by itself (an hour the clocks skip) stays with the rest: their card says it isn't changed.
-        if decide and (not cards or any(x is None for _, x in cards)):
-            cards = [(decide, cc.preview_quiet(job if site else card_job, {"changes": decide}))]
+        cards = [([c], cc.preview_quiet(job, {"changes": [c]})) for i, c in enumerate(decide) if c not in decide[:i]] if site \
+            else [(decide, cc.preview_quiet(card_job, {"changes": decide}))] if decide else []
         for on, (changes, shown) in zip([card_job] + self._part_jobs(job, len(cards) - 1), cards):
             sub = {"changes": changes}
-            if len(cards) > 1:
-                loose_labels = ("Add anyway", "Leave it") if shown is not None and shown.loose else None
+            if site:
+                # One that isn't possible by itself is said so under its own request, and holds none of the others back.
+                shown = shown or cc.preview(on, receipt, sub)
+                if shown is None:
+                    continue
+                held, loose_labels = shown.held, ("Add anyway", "Leave it") if shown.loose else None
             why = (match_why if match_why else held[0] if held else
                    "an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
