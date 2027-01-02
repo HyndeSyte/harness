@@ -843,36 +843,37 @@ export class SiteAnswers {
       }
     }
     // Its copy is in his DM: from here it is only finished, each step safe to do again.
-    const m = body as Message, c = p, s = said!;
-    const tag = talkTag(m.device, "message", m.nonce);
+    const m = body as Message;
+    const tag = talkTag(body.device, "message", m.nonce);
     // His entry first, so a reply of Cain's that comes fast finds it in the thread.
     try {
       await this.talkSerial(async () => {
-        const t = this.d.now(), f = this.thread();
-        if (f.said[c.id] !== undefined) return;
+        const t = this.d.now();
+        const f = this.thread();
+        if (f.said[p.id] !== undefined) return;
         pruneTalk(f, t);
-        f.entries.push({ id: c.id, from: "you", at: atAfter(f, Math.min(at, t)), about: s.about, text: s.text, nonce: m.nonce,
-          key: newContentKey(), posted: t, answered: false, ...(s.tap ? {} : { drop: tag }) });
-        f.said[c.id] = t;
+        f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, t)), about: said.about, text: said.text, nonce: m.nonce,
+          key: newContentKey(), posted: t, answered: false, ...(said.tap ? {} : { drop: tag }) });
+        f.said[p.id] = t;
         pruneTalk(f, t);
         this.d.store.talk.save(f);
       });
     } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
-    if (s.tap) {
-      if (!(await this.handTap(c, key, mark?.at ?? at))) return "retry";
+    if (said.tap) {
+      if (!(await this.handTap(p, key, mark?.at ?? at))) return "retry";
       try {
         await this.talkSerial(async () => {
-          const f = this.thread(), e = f.entries.find((x) => x.id === c.id);
+          const f = this.thread(), e = f.entries.find((x) => x.id === p.id);
           if (e && !e.got) { e.got = true; this.d.store.talk.save(f); }
         });
       } catch (e) { this.failWhy = "that it went couldn't be noted"; this.log(`couldn't note that his tap is done (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
     }
-    const dir = s.tap ? null : this.drops();
+    const dir = said.tap ? null : this.drops();
     // One his session has already (its receipt is in, or its entry says so) is never handed again, whatever was noted.
     if (dir && !this.handed.has(tag) && !receiptsIn(dir).includes(tag) && !this.thread().entries.some((e) => e.drop === tag && e.got)) {
       try {
-        writeDrop(dir, tag, { chat_id: c.chat_id, message_id: c.id, user: c.user, user_id: c.user_id, ts: new Date(at).toISOString(),
-          text: s.text, about: s.about }, this.d.folder);
+        writeDrop(dir, tag, { chat_id: p.chat_id, message_id: p.id, user: p.user, user_id: p.user_id, ts: new Date(at).toISOString(),
+          text: said.text, about: said.about }, this.d.folder);
       } catch (e) {
         this.failWhy = "it couldn't be handed to Cain's session";
         this.log(`couldn't hand a message from his site to Cain's session (${String(e).slice(0, 120)}); tried again later`);
@@ -894,7 +895,7 @@ export class SiteAnswers {
     // It has ended as posted, so nothing after that may have it tried again.
     try { this.touch(m.device, null, null); } catch (e) { this.log(`couldn't note that a device was used (${String(e).slice(0, 80)})`); }
     this.talkAt = this.d.now();
-    this.log(s.tap ? "his tap on his site was settled by the calendar App" : "a message from his site was posted in his DM and waits for Cain's session");
+    this.log(said.tap ? "his tap on his site was settled by the calendar App" : "a message from his site was posted in his DM and waits for Cain's session");
     await this.talkRefresh();
     return "done";
   }
