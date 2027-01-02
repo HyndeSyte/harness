@@ -529,6 +529,50 @@ describe("Cain 0.28.0: adding a device", () => {
     expect(t.store.devices()).toEqual([]);
     expect(t.store.site().devices).toEqual([]);
   });
+  test("with the list of his devices lost, a set-up behind a held answer still gets its card, once, and adding it ends the hold", async () => {
+    const t = await setup(), s = await t.ship(), d = await device();
+    t.pin(d);
+    writeFileSync(join(t.dir, "devices.json"), "{ half");
+    t.q.push(await t.plain(d, t.ans(d, s, 1, "Not yet")));
+    const e = await enroll(await device(), t.r.t.now);
+    t.q.push(e.body);
+    await t.site.tick();
+    const card = t.r.last(), cards = Object.keys(t.r.state().messages).length;
+    expect(card.content).toContain(await enrollCode(e.e));
+    await t.site.tick();
+    expect([Object.keys(t.r.state().messages).length, t.store.state().cursor]).toEqual([cards, 0]);
+    await t.r.tap(snap(card), t.r.ids(card.id)[0]);
+    await t.site.tick();
+    expect([t.store.devices().length, t.store.state().cursor > 0]).toEqual([1, true]);
+  });
+  const full = () => { throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }); };
+  test("an entry whose write fails alone holds the queue for an hour, with the alarm, and then lets the ones behind it past", async () => {
+    const t = await setup();
+    const d = await device(), s = await t.ask();
+    t.pin(d);
+    t.q.push(await t.plain(d, t.ans(d, s, 1, "Not yet")));
+    t.store.saveDevices = full;
+    await t.site.tick();
+    t.r.t.now += 59 * 60_000;
+    await t.site.tick();
+    expect([t.store.state().cursor, t.alarms.raised.length]).toEqual([0, 1]);
+    t.r.t.now += 60_000;
+    const e = await enroll(await device(), t.r.t.now);
+    t.q.push(e.body);
+    await t.site.tick();
+    expect(t.r.last().content).toContain(await enrollCode(e.e));
+    expect(t.store.state().cursor > 1).toBe(true);
+  });
+  test("a set-up that can't be noted on a full disk posts no card, and one when there is room again", async () => {
+    const t = await setup(), posts = t.r.posts(), real = t.store.saveState;
+    t.q.push((await enroll(await device(), t.r.t.now)).body);
+    t.store.saveState = full;
+    await t.site.tick(); await t.site.tick();
+    expect(t.r.posts()).toBe(posts);
+    t.store.saveState = real;
+    await t.site.tick();
+    expect(t.r.posts()).toBe(posts + 1);
+  });
   test("an enrollment signed by another key is dropped", async () => {
     const t = await setup();
     const d = await device(), other = await device();

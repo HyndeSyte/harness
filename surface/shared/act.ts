@@ -113,9 +113,9 @@ export function actSet(t: Thing, a: Pick<Act, "act" | "day" | "pick">, today: st
   if (t.end !== undefined) return { no: "ended" };
   if (a.act === "done" || a.act === "gone") return { set: { end: a.act } };
   if (a.act === "step") {
-    if (t.who === "cain") return { no: "his" };
+    if (t.who !== "me") return { no: t.who === "cain" ? "his" : "step" };
     if (t.choice) return { no: "choose" };
-    return t.who !== "me" || t.next === undefined || unwritten(t.next) ? { no: "step" } : { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, shows: markFits(t) ? t.shows! : null } };
+    return t.next === undefined || unwritten(t.next) ? { no: "step" } : { set: { ...CAINS, next: afterStep(t.next), mine: null, can: null, shows: markFits(t) ? t.shows! : null } };
   }
   if (a.act === "take") return t.who === "cain" ? { no: "his" } : t.can === undefined ? { no: "cant" } : { set: CAINS };
   if (a.act === "later") {

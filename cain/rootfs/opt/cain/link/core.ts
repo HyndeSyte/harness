@@ -290,6 +290,7 @@ const KEY_CHECK_MS = DAY;                // how often the link asks GitHub wheth
 const LANDING_LINE = "You tapped Ship: landing it in main now.";
 const STOPPED_FIRST: Landed = { ok: false, why: "his Stop came first", again: false, stopped: true };
 const HISTORY_PAGES = 5;                 // the one-time look over his DM: up to 500 messages back
+const DISCORD_EPOCH = 1420070400000;     // what the time in a Discord id counts from
 const ASK_GRACE_MS = 2 * 3_600_000;      // an ask lives until the first morning check-in at least this far off
 const SHOW_WAIT_MS = 2 * 60_000;         // a card with buttons Cain hasn't shown by then goes out by itself
 // The PC job keeper's lines to him (pcjobs/main.ts tell): each names what happened and the fix,
@@ -2017,32 +2018,33 @@ export class Link {
   }
 
   // The bot's message in his DM that is this card, from its post whose answer never came:
-  // one the link doesn't know yet, posted since that post began (with a minute for the
-  // clocks), paging back until past that time. When the card's buttons have changed
-  // since, its words alone are enough. Throws when his DM can't be read, or goes back
-  // further than the link looks.
+  // one the link doesn't know yet, posted since that post began. When the card's buttons
+  // have changed since, its words alone are enough. Throws when his DM can't be read.
   private async findPosted(card: Card): Promise<any> {
     const mark = card.posting!;
-    const { dm, bot } = await this.identity();
     const known = this.d.load().messages;
     const words = fit(card.text).trim();
     const exact = digest(words, card.rows);
     const wordsAlone = digest("", card.rows) !== mark.rows;
-    const from = mark.at - 60_000;
-    let before = "";
-    for (let page = 0; page < HISTORY_PAGES; page++) {
-      const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100${before ? `&before=${before}` : ""}`);
-      if (!Array.isArray(batch) || !batch.length) return null;
-      for (const m of batch) {
-        const id = String(m?.id ?? "");
-        if (String(m?.author?.id ?? "") !== bot || known[id] || snowflakeTime(id) < from) continue;
-        const text = String(m.content ?? "").trim();
-        if (digest(text, m.components) === exact || (wordsAlone && text === words)) return m;
+    return this.findPost(mark.at, (m, id, text) => !known[id] && (digest(text, m.components) === exact || (wordsAlone && text === words)));
+  }
+  // The oldest of the bot's messages in his DM that `is` says is the one, from a minute (for the clocks) before `since` on;
+  // null when none is. It walks forward to the newest, so however much was said since, a read that fails is all that throws.
+  private async findPost(since: number, is: (m: any, id: string, text: string) => boolean): Promise<any> {
+    const { dm, bot } = await this.identity();
+    let after = (BigInt(Math.max(0, Math.floor(since) - 60_000 - DISCORD_EPOCH)) << 22n) - 1n;
+    if (after < 0n) after = 0n;
+    for (;;) {
+      const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100&after=${after}`);
+      if (!Array.isArray(batch)) throw new Error("his DM couldn't be read");
+      const page = batch.map((m) => ({ m, n: BigInt(m.id) })).sort((a, b) => (a.n < b.n ? -1 : 1));
+      for (const { m } of page) {
+        if (String(m?.author?.id ?? "") === bot && is(m, String(m.id), String(m.content ?? "").trim())) return m;
       }
-      before = String(batch[batch.length - 1].id);
-      if (batch.length < 100 || snowflakeTime(before) < from) return null;
+      if (page.length < 100) return null;
+      if (page[page.length - 1].n <= after) throw new Error("his DM couldn't be read on");
+      after = page[page.length - 1].n;
     }
-    throw new Error("his DM goes back further than the link looks");
   }
 
   // Cain showed a card that had already gone out by itself: it takes his item and
