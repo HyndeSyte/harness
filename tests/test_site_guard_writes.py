@@ -187,7 +187,7 @@ def test_an_undo_that_isnt_such_a_devices_goes_through(g, how):
 def test_an_undo_keeps_the_device_of_the_tap_that_asked_last(g):
     g.does(DENTIST)
     L = g.m.c.ledger
-    for device, no in ((g.dev.id, ""), ("", site_guard.REMOVED), ("ab" * 8, site_guard.REMOVED), (None, "")):
+    for device, no in ((g.dev.id, ""), ("", site_guard.UNKNOWN), ("ab" * 8, site_guard.REMOVED), (None, "")):
         L.pressing = device
         with L.tx() as db:
             site_guard.undoing(L, "x", db, 1)
