@@ -1,6 +1,7 @@
 """Undo of a calendar change typed on his site (site_change.py, the kind "undo"): his signed tap on one finished change,
 once, or none where all of it can't be shown to go back. Cain's link, Discord, his calendar and his device are fakes. All
 names, keys and ids are invented."""
+import itertools
 import json
 from datetime import date, timedelta
 
@@ -142,8 +143,10 @@ def test_undo_that_with_two_it_could_be_changes_nothing_and_asks_which(s, monkey
     sent = writes(s, monkeypatch)
     card = asked_which(s)
     assert not sent and len(s.events()) == 1 and s.m.gmail_times(PT_ID) == ("11:30", "12:30")
-    lines = card.splitlines()
-    assert card.startswith("Which one?") and len(lines) == 3, card
+    head, *lines, last = card.splitlines()
+    assert head == "Which one? More than one change can be undone. Nothing was undone this time.", card
+    assert last == 'One button is one undo. For another one, say "undo that" again.' and len(lines) == 2, card
+    lines = [head, *lines]
     assert "Dentist" in lines[1 if newest == "whole" else 2] and "PT" in lines[2 if newest == "whole" else 1], card
     assert all("today" in line for line in lines[1:]), card
     s.m.tap("Undo 2" if newest == "whole" else "Undo 1")                           # the part: it, and not the other
@@ -151,17 +154,26 @@ def test_undo_that_with_two_it_could_be_changes_nothing_and_asks_which(s, monkey
     assert s.m.gmail_times(PT_ID) == ("12:00", "13:00") and len(s.events()) == 1, s.m.seen()[-1]
 
 
-def test_undo_that_takes_the_one_of_this_week_and_not_the_one_made_last(s):
+def left_alone(s, *which, days=8):
+    """Those of his changes, counted from the first, were last touched that long ago."""
+    from harness.ledger import iso
+    with s.m.c.ledger.tx() as db:
+        rows = [row[0] for row in db.execute("SELECT rowid FROM calendar_changes ORDER BY rowid")]
+        for n in which:
+            db.execute("UPDATE calendar_changes SET updated_at=? WHERE rowid=?",
+                       (iso(s.m.c.ledger.now() - timedelta(days=days)), rows[n]))
+
+
+@pytest.mark.parametrize("old", [0, 1])
+def test_an_older_one_still_open_is_asked_about_too_and_the_one_of_this_week_comes_first(s, monkeypatch, old):
     partly(s)
     s.m.clock.advance(seconds=5)
     done(s, DENTIST)
-    from harness.ledger import iso
-    with s.m.c.ledger.tx() as db:                                                  # the last one, left alone for 8 days
-        db.execute("UPDATE calendar_changes SET updated_at=? WHERE rowid=(SELECT max(rowid) FROM calendar_changes)",
-                   (iso(s.m.c.ledger.now() - timedelta(days=8)),))
-    s.m.undo()
-    later(s, 2)
-    assert s.m.gmail_times(PT_ID) == ("12:00", "13:00") and len(s.events()) == 1, s.m.seen()[-1]
+    left_alone(s, old)
+    sent = writes(s, monkeypatch)
+    _, first, second, _ = asked_which(s).splitlines()
+    assert ("Dentist" in first and "PT" in second) if old == 0 else ("PT" in first and "Dentist" in second)
+    assert not sent and len(s.events()) == 1 and s.m.gmail_times(PT_ID) == ("11:30", "12:30")
 
 
 def test_the_one_he_picks_is_no_longer_open_and_nothing_else_is_undone(s, monkeypatch):
@@ -177,25 +189,127 @@ def test_the_one_he_picks_is_no_longer_open_and_nothing_else_is_undone(s, monkey
     s.m.tap("Undo 1")                                                              # on the message before
     later(s, 2)
     assert not sent and s.m.gmail_times(PT_ID) == ("11:30", "12:30")
-    assert s.m.undo()["status"] != "which"                                         # one is left: no question
+    card = asked_which(s)                                                          # one is left, and it isn't "that"
+    assert not sent and s.m.gmail_times(PT_ID) == ("11:30", "12:30")
+    assert "Dentist" in card.splitlines()[0] and "was undone already. Nothing was undone this time." in card, card
+    assert len(card.splitlines()) == 2 and "PT" in card.splitlines()[1], card
+    s.m.tap("Undo 1")
     later(s, 2)
     assert s.m.gmail_times(PT_ID) == ("12:00", "13:00")
 
 
-def test_a_change_older_than_its_undo_button_is_no_choice_beside_a_new_one_and_two_such_are(s):
+STATES = ("no row", "sending", "unverified", "done", "part", "asked", "settling", "undone", "undone before", "failed",
+          "refused", "old")
+
+
+def put(s, rows, states):
+    """His changes, oldest first, each in the state it is to be in: what undo that is said about."""
+    from harness.ledger import iso
+    led, now = s.m.c.ledger, s.m.c.ledger.now()
+    with led.tx() as db:
+        db.execute("DELETE FROM calendar_changes")
+        db.execute("DELETE FROM events WHERE kind LIKE 'calendar_change_undo%'")
+        for n, (row, state) in enumerate(zip(rows, states)):
+            made = now - timedelta(minutes=9 - n, days=8 if "old" in states[n:] else 0)
+            new = {**row, "created_at": iso(made), "updated_at": iso(made), "state": "done", "undo_state": "open"}
+            db.execute("UPDATE proposals SET created_at=? WHERE id=?", (iso(made), row["proposal_id"]))
+            db.execute("UPDATE approvals SET consumed_at=? WHERE proposal_id=?", (iso(made), row["proposal_id"]))
+            if state == "no row":                                                  # allowed, and not begun
+                continue
+            if state in ("sending", "unverified"):
+                new.update(state=state, undo_state="none")
+            elif state == "part":
+                new.update(state="failed")
+            elif state in ("asked", "settling", "undone", "undone before", "failed", "refused"):
+                new.update(undo_state={"asked": "requested", "undone before": "undone", "failed": "open",
+                                       "refused": "none"}.get(state, state))
+                if state != "undone before":
+                    new.update(updated_at=iso(now))
+            db.execute(f"INSERT INTO calendar_changes({','.join(new)}) VALUES({','.join('?' * len(new))})",
+                       tuple(new.values()))
+            if state == "refused":
+                led.event("calendar_change_undo_refused_rule_changed", {"proposal": row["proposal_id"]}, db=db)
+
+
+@pytest.mark.parametrize("many", [2, 3])
+def test_undo_that_undoes_only_the_one_open_change_that_is_also_the_newest_whatever_became_of_the_others(s, many):
+    """A walk: two and three changes, each in every state it can be in, and "undo that" said twice. Nothing is undone but
+    the one change open to undo, when it is also the newest he had made and no other undo is under way or ended since.
+    Each time he is asked instead, there is one button for each that is open, and for no other."""
+    for each in (LUNCH, PT, DENTIST)[:many]:
+        done(s, each)
+        s.m.clock.advance(seconds=60)
+    led = s.m.c.ledger
+    rows = [dict(row) for row in led.db.execute("SELECT * FROM calendar_changes ORDER BY rowid")]
+    ids = [row["proposal_id"] for row in rows]
+    went = 0
+    for states in itertools.product(STATES, repeat=many):
+        put(s, rows, states)
+        open_ = [n for n, state in enumerate(states) if state in ("done", "part", "failed", "old")]
+        sure = open_ == [many - 1] and not {"asked", "settling", "undone", "refused"} & set(states)
+        before = {n for n, state in enumerate(states) if state == "asked"}
+        for time in (1, 2):
+            n = led.db.execute("SELECT COALESCE(MAX(rowid),0) FROM choices").fetchone()[0]
+            status, words, pid = s.m.cc.undo_by_words("last")
+            asked = {ids.index(row[0]) for row in led.db.execute(
+                "SELECT proposal_id FROM calendar_changes WHERE undo_state='requested'")} - before
+            offered = [row[0] for row in led.db.execute(
+                "SELECT target FROM choices WHERE rowid>? AND kind='calendar_change_undo' ORDER BY rowid", (n,))]
+            assert asked == ({many - 1} if sure else set()), (states, time, status, words)
+            if sure:
+                assert (pid == ids[-1]) == (time == 1) and not offered, (states, time, status)
+                assert time == 1 or status == "undoing", (states, status)
+            else:
+                assert pid is None and sorted(offered) == sorted(ids[n] for n in open_), (states, time, offered)
+                assert (status == "which") == bool(open_), (states, time, status)
+        went += sure
+    assert went == 4 * 4 ** (many - 1)                              # beside no row, sending, unverified, undone before
+
+
+@pytest.mark.parametrize("pick", ["Undo 1", "Undo 2", "Undo 3"])
+def test_while_the_one_he_picked_is_being_undone_undo_that_takes_no_other(s, monkeypatch, pick):
+    """Said at every step from his tap to the end of that undo, and after it."""
+    for each in (LUNCH, PT, DENTIST):
+        done(s, each)
+        s.m.clock.advance(seconds=5)
+    asked_which(s)
+    s.m.tap(pick)
+    for _ in range(6):
+        assert s.m.undo()["status"] == "which"
+        later(s)
+        states = [row[0] for row in s.m.c.ledger.db.execute("SELECT undo_state FROM calendar_changes ORDER BY rowid")]
+        assert states.count("open") == 2 and states[3 - int(pick[-1])] != "open", states
+    assert states[3 - int(pick[-1])] == "undone" and "was undone already" in s.m.seen()[-1]
+
+
+def test_while_his_newest_change_isnt_confirmed_the_one_before_it_stays(s, monkeypatch):
     done(s, LUNCH)
     s.m.clock.advance(seconds=5)
+    monkeypatch.setattr(s.m.gmail, "insert", lambda *a, **kw: caldav.Outcome("unknown"))      # no answer came
     done(s, DENTIST)
-    led, old = s.m.c.ledger, "2020-01-01T00:00:00+00:00"
-    with led.tx() as db:
-        db.execute("UPDATE calendar_changes SET updated_at=?", (old,))
-    assert asked_which(s).startswith("Which one?")
-    with led.tx() as db:
-        db.execute("UPDATE calendar_changes SET updated_at=? WHERE rowid=(SELECT MAX(rowid) FROM calendar_changes)",
-                   (site_change_now(s),))
-    s.m.undo()
-    later(s, 2)
-    assert s.events("Lunch") and not s.events()
+    card = asked_which(s)
+    assert "Dentist" in card.splitlines()[0] and "is still being written" in card.splitlines()[0], card
+    assert "Lunch" in card.splitlines()[1] and len(card.splitlines()) == 2, card
+    assert s.events("Lunch")
+
+
+def test_lines_that_read_the_same_say_what_tells_them_apart_and_what_a_button_undoes(s):
+    for each in (LUNCH, DENTIST, PT):
+        done(s, each)
+    with s.m.c.ledger.tx() as db:                                                  # two that read the same, asked at once
+        first, second, third = [row[0] for row in db.execute("SELECT proposal_id FROM calendar_changes ORDER BY rowid")]
+        db.execute("UPDATE proposals SET params_json=(SELECT params_json FROM proposals WHERE id=?) WHERE id=?",
+                   (second, first))
+        db.execute("UPDATE proposals SET params_json=? WHERE id=?", (json.dumps({"changes": [PT, LUNCH]}), third))
+        db.execute("UPDATE jobs SET created_at=(SELECT MIN(created_at) FROM jobs)")
+    lines = asked_which(s).splitlines()[1:-1]
+    assert len(lines) == 3 and "(2 changes; its button undoes all of them)" in lines[0], lines
+    assert "(asked " in lines[1] and lines[1].endswith("number 2 of 2") and lines[2].endswith("number 1 of 2"), lines
+    with s.m.c.ledger.tx() as db:
+        db.execute("UPDATE jobs SET created_at=? WHERE id=(SELECT job_id FROM calendar_changes ORDER BY rowid LIMIT 1)",
+                   ("2020-01-01T00:00:00+00:00",))
+    lines = asked_which(s).splitlines()[1:-1]
+    assert lines[1].split("(asked ")[1] != lines[2].split("(asked ")[1] and "number" not in "".join(lines), lines
 
 
 @pytest.mark.parametrize("before", [True, False])

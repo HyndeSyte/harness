@@ -69,7 +69,9 @@ from .ledger import Ledger, iso
 log = logging.getLogger("harness.calendar_change")
 
 UNDO_TTL_S = 7 * 24 * 3600
-WHICH_MAX, WHICH_CHARS = 10, 150          # "undo that" with more than one open: how many he is asked about, and how long
+WHICH_MAX, WHICH_OLD, WHICH_CHARS = 10, 3, 150   # "undo that" asked about: how many, of older ones beside new, how long
+UNDO_ON = ("requested", "undoing", "deleting", "settling")                       # an undo under way
+UNDO_REFUSED = ("calendar_change_undo_refused_legacy", "calendar_change_undo_refused_rule_changed")      # _no_undo
 DECLINED_UNDO_TTL_S = 30 * 24 * 3600     # Undo on a change that landed after his Decline (seventh round)
 CONTEXT_BACK, CONTEXT_AHEAD, CONTEXT_MAX = timedelta(days=90), timedelta(days=60), 6
 CONTEXT_NEAR = 20                      # today's and tomorrow's events, whatever they're called
@@ -9730,37 +9732,99 @@ class CalendarChange:
         self.ledger.set_meta(f"{site_change.UNDO_BY}{choice['nonce']}", " ".join(took), db)
         return self._undo_taken(pids, took) if took else None
 
-    def _ask_which(self):
-        """"Undo that", with more than one change still open to undo (UNDO_TTL_S, as its button): nothing is written. He
-        is asked which, each named, with a button for each that carries the change itself: None. Else the one it is."""
+    def _changes_made(self) -> list:
+        """Every change he had made, newest first and whatever came of it: one allowed and not written yet, and a Family
+        event added for him, count too."""
+        return self.ledger.db.execute(
+            "SELECT p.id AS proposal_id, p.job_id, p.effect_type, p.params_json, j.created_at AS asked,"
+            " COALESCE(c.state, f.state, 'sending') AS state, COALESCE(c.undo_state, f.undo_state, '') AS undo_state,"
+            " COALESCE(c.created_at, f.created_at, a.consumed_at, p.created_at) AS made,"
+            " COALESCE(c.updated_at, f.updated_at, '') AS updated_at FROM proposals p JOIN jobs j ON j.id=p.job_id"
+            " LEFT JOIN calendar_changes c ON c.proposal_id=p.id LEFT JOIN family_adds f ON f.proposal_id=p.id"
+            " LEFT JOIN approvals a ON a.proposal_id=p.id AND a.outcome='approve' WHERE p.effect_type IN (?,?) AND"
+            " (c.proposal_id IS NOT NULL OR f.proposal_id IS NOT NULL OR a.proposal_id IS NOT NULL OR p.state IN"
+            " ('approved','auto_approved','executing')) ORDER BY made DESC, c.rowid DESC, p.rowid DESC",
+            (effects.CALENDAR_CHANGE, effects.FAMILY_ADD)).fetchall()
+
+    def _made_words(self, row) -> str:
+        """One change as he knows it: what and which day."""
+        try:
+            params = json.loads(row["params_json"])
+            if row["effect_type"] == effects.FAMILY_ADD:
+                params = {"changes": [{"op": "add", "calendar": "family", **params}]}
+            return "; ".join(render.change_line(c, self.tz, self.ledger.now()) for c in params["changes"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return "that calendar change"
+
+    def _last_undoable(self):
+        """"Undo that", with no change named: (the change it can only mean, or None; why it isn't certain; what can be
+        undone). It can only mean the one change open to undo, of any age, when that is also the newest he had made and
+        no other undo is under way or ended since. In every other case nothing is written."""
+        rows = self._changes_made()
+        can = [row for row in rows if row["undo_state"] == "open"]
+        name = lambda row: f"\u201c{render.clip(self._made_words(row), WHICH_CHARS)}\u201d"                # noqa: E731
+        why = next((f"{name(row)} is already being undone." for row in rows if row["undo_state"] in UNDO_ON), "")
+        if not can:
+            return None, why, can
+        since = can[0]["made"]
+        gone = {json.loads(e["detail"]).get("proposal") for e in self.ledger.db.execute(
+            "SELECT detail FROM events WHERE kind IN (?,?) AND at>=?", (*UNDO_REFUSED, since))}
+        why = why or next((name(row) + (" was undone already." if row["undo_state"] == "undone"
+                                        else " was asked to be undone since, and it isn't shown as undone.") for row in rows
+                           if row["proposal_id"] in gone or row["undo_state"] not in ("open", "none", "", *UNDO_ON)
+                           and row["updated_at"] >= since), "")
+        if not why and rows[0]["undo_state"] != "open":
+            why = name(rows[0]) + (" is still being written." if rows[0]["state"] in ("sending", "settling", "approved")
+                                   else " came after, and it can't be undone.")
+        if not why and len(can) > 1:
+            why = "More than one change can be undone."
+        return None if why else can[0], why, can
+
+    def _ask_which(self, why: str, can: list) -> None:
+        """He is asked which, each named, with a button for each that carries the change itself. Those of the last days
+        (UNDO_TTL_S, as its button) come first; there being others is never left out."""
         now = self.ledger.now()
-        rows = self.ledger.db.execute(
-            "SELECT x.*, p.params_json FROM calendar_changes x JOIN proposals p ON p.id=x.proposal_id WHERE"
-            " x.undo_state='open' ORDER BY x.created_at DESC, x.rowid DESC").fetchall()
         late = iso(now - timedelta(seconds=UNDO_TTL_S))
-        rows = [row for row in rows if row["updated_at"] >= late] or rows
-        if len(rows) == 1:
-            return rows[0]
-        lines, buttons, binds = [], [], []
+        new = [row for row in can if row["updated_at"] >= late][:WHICH_MAX]
+        old = [row for row in can if row["updated_at"] < late]
+        rows = new + old[:min(WHICH_OLD, WHICH_MAX - len(new)) if new else WHICH_MAX]
+        said = [render.clip(self._made_words(row), WHICH_CHARS) + self._undo_covers(row) for row in rows]
+        # Two that read the same: when he asked for each, and if that is one minute too, which of them was first.
+        said = [line + f" (asked {render.since_words(datetime.fromisoformat(row['asked']), now, self.tz)})"
+                if said.count(line) > 1 else line for row, line in zip(rows, said)]
+        said = [line + f", number {said[i:].count(line)} of {said.count(line)}" if said.count(line) > 1 else line
+                for i, line in enumerate(said)]
+        buttons, binds = [], []
         with self.ledger.tx() as db:
-            for n, row in enumerate(rows[:WHICH_MAX], 1):
-                try:
-                    what = "; ".join(render.change_line(c, self.tz, now)
-                                     for c in json.loads(row["params_json"])["changes"])
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    what = self._undo_words([row])
-                lines.append(f"{n}. {render.clip(what, WHICH_CHARS)}")
-                (one,), bind = self._undo_button(db, row["proposal_id"], f"Undo {n}")
+            for n, row in enumerate(rows, 1):
+                if row["effect_type"] == effects.FAMILY_ADD:
+                    nonce = choices.mint(self.ledger, kind="family_add_undo", target=row["proposal_id"],
+                                         chat_id=self.chat_id, ttl_s=UNDO_TTL_S, db=db)
+                    one, bind = [(f"Undo {n}", choices.callback_data(nonce))], [{"type": "choice", "nonce": nonce}]
+                else:
+                    (one,), bind = self._undo_button(db, row["proposal_id"], f"Undo {n}")
                 buttons += one
                 binds += bind
-            self._say(db, self.chat_id, None, "<b>Which one?</b> More than one change can be undone, so nothing was undone yet."
-                      + (f" These are the newest {WHICH_MAX}." if len(rows) > WHICH_MAX else "") + "\n" + "\n".join(lines),
+            self._say(db, self.chat_id, None, f"<b>Which one?</b> {why} Nothing was undone this time.\n"
+                      + "\n".join(f"{n}. {line}" for n, line in enumerate(said, 1))
+                      + ("\nOne button is one undo. For another one, say \"undo that\" again." if len(rows) > 1 else "")
+                      + ("\nThere are older ones too. Cain can undo one when you name it." if len(can) > len(rows) else ""),
                       buttons=[buttons[i:i + 5] for i in range(0, len(buttons), 5)], binds=binds)
-        return None
+
+    def _undo_covers(self, row) -> str:
+        """After its line: how much of the request was written, and so what its button undoes."""
+        try:
+            n = len(json.loads(row["params_json"]).get("changes") or [1])
+        except (ValueError, TypeError, AttributeError):
+            n = 1
+        if row["effect_type"] == effects.CALENDAR_CHANGE and row["state"] not in ("done", "landed_late"):
+            return " (not all of it is certain to be written; its button undoes what was)" if row["state"] == "unverified" \
+                else " (only part of it was written; its button undoes that part)"
+        return f" ({n} changes; its button undoes all of them)" if n > 1 else ""
 
     def undo_by_words(self, ref: str, chat_id: int | None = None) -> tuple[str, str, str | None]:
-        """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the one change still open to undo
-        (with more than one he is asked which: _ask_which), or (`ref` a Discord message id of his) the newest one made from that
+        """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the one change it can only
+        mean (_last_undoable; else he is asked which: _ask_which), or (`ref` a Discord message id of his) the newest one made from that
         message. (status, words for Cain, the change's proposal id or None when nothing is undone). It runs like a tap on Undo did: undo_state 'requested',
         carried out on the next tick (_undo), with its receipt."""
         args: tuple = ()
@@ -9774,16 +9838,16 @@ class CalendarChange:
             where = f" AND x.job_id IN ({','.join('?' * len(ids))})"
             args = tuple(ids)
         if not where:
-            # Review fix: "last" is the newest change whose undo is open or already under way, so a second "undo
-            # that" while the first is requested or settling never reaches past it to the next older change.
-            row = self.ledger.db.execute(
-                "SELECT x.* FROM calendar_changes x WHERE x.undo_state IN ('open','requested','undoing','settling')"
-                " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1").fetchone()
-            if row is not None and row["undo_state"] != "open":
-                return "undoing", "That undo is already under way.", None
-            if row is not None and (row := self._ask_which()) is None:
-                return "which", ("Nothing was undone: more than one change of his can be. He has a message in Discord that "
-                                 "names each, with a button for each."), None
+            row, why, can = self._last_undoable()
+            if can and row is None:
+                self._ask_which(why, can)
+                return "which", ("Nothing was undone: it isn't certain which change he means. He has a message in Discord "
+                                 "that says why and names each that can be undone, with a button for each."), None
+            if row is not None:
+                row = self.ledger.db.execute("SELECT * FROM calendar_changes WHERE proposal_id=?",
+                                             (row["proposal_id"],)).fetchone()
+            elif why:
+                return "undoing", f"That undo is already under way: {render.plain(why)}", None
         else:
             row = self.ledger.db.execute(
                 "SELECT x.* FROM calendar_changes x WHERE x.undo_state='open'" + where
