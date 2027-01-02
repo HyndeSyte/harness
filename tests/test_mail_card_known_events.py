@@ -587,14 +587,31 @@ def test_one_apply_is_one_request_wherever_the_app_stopped(m, monkeypatch, stop,
     setattr(where, name, real)
     if "restart" in stop:
         m.c.runner.reconcile_after_restart()
+        assert m.ledger.db.execute("SELECT state FROM jobs WHERE kind='mail_family'").fetchone()[0] == "failed"
     if stop == "after it":
         monkeypatch.setattr(site_guard, "why_button", lambda *a: site_guard.BACK)
     m.md._send_to_family()
-    assert requests(m) == ([0, 1] if "restart" in stop else [1]) and state(m, key) == "family"   # a cut one is told as failed
+    assert requests(m) == ([0, 1] if "restart" in stop else [1]) and state(m, key) == "family"
     for _ in range(3):
         m.c.tick()
     assert family_titles(m).count("Appt: Bake sale") == 1
+    told = [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox")]      # the date went on, so never that it ended
+    assert not [t for t in told if "Nothing was done" in t or "couldn't finish" in t], told
 
+
+def test_a_request_from_a_mail_card_that_a_restart_ends_for_good_is_told(m):
+    """Only while its date still waits to go on is nothing said: once it doesn't, he hears that the request was cut off."""
+    key = found(m, what="Bake sale")
+    card_out(m)
+    m.md.on_choice(*used(m.ledger, "mail_dates_family", key))
+    real, m.c.runner._offer = m.c.runner._offer, lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+    with pytest.raises(OSError):
+        m.md._send_to_family()
+    m.c.runner._offer = real
+    with m.ledger.tx() as db:
+        db.execute("UPDATE mail_dates SET state='gone' WHERE key=?", (key,))
+    m.c.runner.reconcile_after_restart()
+    assert [t for (t,) in m.ledger.db.execute("SELECT text FROM outbox") if "Nothing was done" in t]
 
 
 

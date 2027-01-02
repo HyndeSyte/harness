@@ -1030,6 +1030,13 @@ def handed_on(ledger, key: str) -> str | None:
     return row["id"] if row is not None else None
 
 
+def on_its_way(ledger, job_id: str) -> bool:
+    """Whether a date he sent to Family as this request still waits to go there (_send_to_family): it makes a new one,
+    and what comes of that is told him then."""
+    return ledger.db.execute("SELECT 1 FROM mail_dates d JOIN meta m ON m.key=? || d.key WHERE d.state='to_family' AND m.value=?",
+                             (HANDED, job_id)).fetchone() is not None
+
+
 class MailDates:
     def __init__(self, ledger: Ledger, google: google_cal.GoogleCalendar, executor: Executor, *,
                  address: Callable[[], str | None], password: Callable[[], str],
