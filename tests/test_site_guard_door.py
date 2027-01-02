@@ -10,7 +10,7 @@ import pytest
 
 from harness import handover, site_guard
 from harness.drive_cards import DriveCards
-from harness.family_gmail import FamilyGmail
+from harness.family_gmail import FamilyGmail, leg_key
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_handover_round14_taps import allow_loopback, post
@@ -71,9 +71,13 @@ def test_drives_stay_once_the_device_their_undo_came_from_is_removed_and_he_is_a
     cards, dropped = DriveCards(ledger, tz="America/New_York"), []
     cards._upsert("k1", "own", "the dentist", ledger.now() + timedelta(days=1))
     cards._set("k1", receipt="shown", rid="r1")
+    for which in ("there", "back"):
+        ledger.db.execute("INSERT INTO family_gmail(key,event_id,generation,intent,title,start,end,state,missing,created_at,"
+                          "updated_at) VALUES (?,?,1,'',?,'','','live',0,'','')",
+                          (leg_key("k1", which), which, which))
     family = SimpleNamespace(ledger=ledger, live=SimpleNamespace(drive_cards=cards, chat_id=None), _address=lambda: "x",
                              google=SimpleNamespace(configured=lambda: True),
-                             _drop_legs=lambda address, key: dropped.append(key) or True)
+                             _drop_legs=lambda address, key, stop: not stop() and (dropped.append(key) or True))
     ledger.pressing = "ab" * 8                                   # no device kept here has that id, as after he removed it
     cards.on_choice("drive_undo", "r1")
     ledger.pressing = None
@@ -87,6 +91,36 @@ def test_drives_stay_once_the_device_their_undo_came_from_is_removed_and_he_is_a
     cards.on_choice("drive_undo", cards._row("k1")["rid"])
     FamilyGmail._drive_undo(family)
     assert dropped == ["k1"] and cards.removals() == []
+
+
+def test_a_second_tap_turned_down_leaves_the_first_ones_hold(g):
+    g.does(DENTIST)
+    guard, L = g.m.c.site_guard, g.m.c.ledger
+    first, second = ({"custom_id": site_guard.OFF + g.dev.id, "app": "999", "id": n} for n in "12")
+    guard.tapped(first)
+    guard.tapped(second)
+    g.m.c._refuse_tap(handover.Handover(kind="press", press=second), "Nothing changed.")
+    devices = g.m.c.site_taps.devices()
+    assert devices.is_off(g.dev.id) and not devices.stands(g.dev.id, g.dev.key, changes=True)
+    guard.press(first)
+    assert devices._row(g.dev.id)["state"] == "off" and not L.removing
+
+
+@pytest.mark.parametrize("second, falls", [("2", "queue"), ("2", "tapped")], ids=["another tap", "another with no hold"])
+def test_a_second_remove_that_isnt_queued_leaves_the_first_ones_hold(g, monkeypatch, second, falls):
+    g.does(DENTIST)
+    inbox, L, devices = g.m.c.handovers, g.m.c.ledger, g.m.c.site_taps.devices()
+    first, again = ({"custom_id": site_guard.OFF + g.dev.id, "app": "999", "id": n} for n in ("1", second))
+    inbox.submit(handover.Handover(kind="press", press=first))
+
+    def no(*a, **kw):
+        raise OSError("no room")
+    with monkeypatch.context() as m:
+        m.setattr(*((inbox.queue, "put") if falls == "queue" else (inbox, "tapped")), no)
+        with pytest.raises(OSError):
+            inbox.submit(handover.Handover(kind="press", press=again))
+    assert [x[0] for x in L.removing] == [g.dev.id]
+    assert devices.is_off(g.dev.id) and not devices.stands(g.dev.id, g.dev.key, changes=True)
 
 
 @pytest.mark.parametrize("why", ["not written down", "not queued", "turned down twice"])

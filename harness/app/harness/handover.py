@@ -240,6 +240,7 @@ class Handover:
     journaled: bool = False              # /press: written to the tap journal (fourteenth round)
     told: bool = False                   # /press: he was told once that it waits (fourteenth round)
     intent: bool = False                 # /press: its execution intent is in the journal (seventeenth round)
+    again: bool = False                  # /press: taken before, and cut off or failed then (site_guard.Guard.press)
     # Cain 0.28.0 review round 2: a site press whose reply went before its outcome (202 after PRESS_WAIT_S) is "late";
     # once it finishes, its result goes to the link by itself (on_late, Inbox.site_late), so the link settles that
     # answer from what happened instead of guessing.
@@ -597,7 +598,8 @@ class Inbox:
     def key(press: dict) -> str:
         return f"{str((press or {}).get('id', ''))}|{str((press or {}).get('custom_id', ''))}"
 
-    def _journal_lines(self) -> list[dict]:
+    def _journal_lines(self, fail: bool = False) -> list[dict]:
+        """One that can't be read, or not to its end, reads as empty, or with `fail` raises."""
         rows = []
         try:
             with open(self.journal, encoding="utf-8", errors="replace") as f:
@@ -615,6 +617,8 @@ class Inbox:
             return []
         except OSError:
             log.error("the tap journal couldn't be read")
+            if fail:
+                raise
             return []
         return self._unstruck(rows, self._side_tombstones()[0])
 
@@ -997,7 +1001,7 @@ class Inbox:
             self._consumed(upto)
         return True
 
-    def journaled(self) -> list[dict]:
+    def journaled(self, fail: bool = False) -> list[dict]:
         """The taps written down and not yet struck off, oldest first, each {"press", "at", "intent", "op",
         "committed", "outcome", "note", "delivered", "state"}. state: "committed" (its outcome, done, is recorded),
         "refused" or "found" (a terminal outcome other than done), "unknown" (an intent and no outcome: it may or may
@@ -1005,7 +1009,10 @@ class Inbox:
         if not self.journal:
             return []
         with self._lock:
-            rows = self._journal_lines()
+            rows = self._journal_lines(fail)
+        # The records were put back since: what was done before that line isn't (_removals_hold).
+        back = {r["intent"]: n for n, r in enumerate(rows) if "intent" in r and "again" in (r.get("op") or {})}
+        rows = [r for n, r in enumerate(rows) if "committed" not in r or n > back.get(r["committed"], -1)]
         taps: dict[str, dict] = {}
         for r in rows:
             if isinstance(r.get("press"), dict):

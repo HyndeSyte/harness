@@ -264,6 +264,49 @@ def test_a_card_whose_job_has_ended_already_closes_still_and_he_hears_it_once(g)
     assert "closing" not in L.get_meta(f"site_device:{g.dev.id}")
 
 
+def test_a_card_that_cant_be_closed_yet_holds_back_neither_the_others_nor_what_he_hears(g, monkeypatch):
+    g.does(MOVE_PT)
+    g.types("add the dentist 3 to 4 today", DENTIST)
+    g.types("add lunch 12 to 1 today", LUNCH)
+    L, guard, real = g.m.c.ledger, g.m.c.site_guard, g.m.c.site_guard._from
+    bad = L.db.execute("SELECT job_id FROM proposals WHERE state='proposed' ORDER BY created_at, rowid").fetchone()[0]
+
+    def broken(job):
+        if job == bad:
+            raise OSError("no")
+        return real(job)
+    monkeypatch.setattr(guard, "_from", broken)
+    g.removes()
+    g.turn(70)
+    g.turn(70)
+    g.m.c.outbox.flush()
+    said = [x for x in g.m.seen() if "Removed." in x or "already off" in x]
+    assert len(said) == 1 and "The change still waiting for your tap is closed too." in said[0]
+    monkeypatch.undo()
+    g.turn(70)
+    g.m.c.outbox.flush()
+    assert not L.db.execute("SELECT 1 FROM proposals WHERE state='proposed'").fetchone()
+    assert [x for x in g.m.seen() if "Removed." in x or "already off" in x] == said
+    assert "closing" not in L.get_meta(f"site_device:{g.dev.id}")
+
+
+@pytest.mark.parametrize("which", ["Remove this device", "Go on"])
+def test_the_same_tap_taken_twice_says_it_once(g, monkeypatch, which):
+    L = g.m.c.ledger
+    full(g, monkeypatch)
+    g.types("add lunch 12 to 1 today", LUNCH)
+    g.taps()
+    g.turn(5)
+    button = [b for b in g.buttons(which) if b[1].endswith(g.dev.id) or g.dev.id in b[1]][-1]
+    before = len(g.m.seen())
+    for _ in range(3):
+        g.m.c.site_guard.press({"id": "1300000000000000077", "app": "999", "custom_id": button[1]})
+        g.m.c.outbox.flush()
+    assert len(g.m.seen()) == before + 1
+    assert g.seen_last().startswith("Removed. ") if which != "Go on" else "again. What it was" in g.seen_last()
+    assert not L.removing
+
+
 # -- off is the end -----------------------------------------------------------------------------
 
 def test_a_removal_while_his_thumbs_up_is_looked_at_stands(rig):

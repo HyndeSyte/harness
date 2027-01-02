@@ -2,6 +2,7 @@
 
 All names are invented. No network: Family, Google, Cain's link and the model are fakes.
 """
+import base64
 import dataclasses
 import hashlib
 import json
@@ -34,7 +35,7 @@ from test_family_add import Rig as FamilyRig, on, rig  # noqa: F401
 from test_family_copy import Feeds, GMAIL, NY, TZ, occ, seed, when
 from test_family_gmail import KEY, RULES, FakeGoogle, count, g, make_g  # noqa: F401
 from test_mail_dates import Box
-from harness import family_gmail, google_cal
+from harness import family_gmail, google_cal, site_guard, site_words
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER_ID = 7
@@ -1634,6 +1635,215 @@ def test_his_appointments_drives_get_a_card_with_undo(drives):
     assert drives.gm.send_drive_receipts() == 0
 
 
+def after_the_first_removal(rig, monkeypatch, then):
+    """`then` happens right after the first block comes off his Gmail."""
+    remove, off = rig.gm.google.remove, []
+
+    def removes(address, block):
+        out = remove(address, block)
+        off.append(block.title)
+        if len(off) == 1:
+            then()
+        return out
+    monkeypatch.setattr(rig.gm.google, "remove", removes)
+    return off
+
+
+def test_an_undo_of_drives_stops_between_the_two_once_its_device_is_removed_and_both_are_said(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    [key] = [x[0] for x in drives.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    off = after_the_first_removal(drives, monkeypatch, lambda: drives.ledger.set_meta(f"site_undo:{key}", "ab" * 8))
+    drives.press(drives.with_button("Undo"), "Undo")
+    drives.tick()
+    drives.tick()
+    assert off == ["Busy (drive there)"] and [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+    said = [x for x in drives.bot.sent if "I stopped taking" in x[1]]
+    assert len(said) == 1 and said[0][1].endswith(
+        "any more. The drive there is off already, the drive back is still on. Undo takes it off.")
+    for _ in range(4):
+        go(drives)                                                  # the next reads leave off what he was told is off
+    assert [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+    drives.press(said[0], "Undo")                                   # his tap in Discord
+    drives.tick()
+    assert blocks(drives) == []
+    go(drives)
+    assert blocks(drives) == [] and len([x for x in drives.bot.sent if "I stopped taking" in x[1]]) == 1
+
+
+def test_his_tap_on_remove_inside_the_first_delete_keeps_the_second_drive(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    L, its_key = drives.ledger, base64.b64encode(b"\x04" + b"k" * 64).decode()
+    device = hashlib.sha256(base64.b64decode(its_key)).hexdigest()[:16]
+    L.removing = set()
+    L.set_meta(f"site_device:{device}", json.dumps({"state": "listed", "gives": site_words.ASKS, "text": site_words.GIVES,
+                                                    "label": "Phone", "key": its_key}))
+    real, held = site_guard.undoing, []
+
+    def from_it(ledger, *rest):
+        ledger.pressing = device                                    # the Undo is tapped on that device
+        real(ledger, *rest)
+        ledger.pressing = None
+    monkeypatch.setattr(site_guard, "undoing", from_it)
+
+    def taps():
+        [key] = [x[0] for x in L.db.execute("SELECT key FROM drive_cards WHERE receipt='removing'")]
+        held.append(site_guard.undo_gone(L, key))                   # until now it was his
+        L.removing.add((device, "1|his tap"))
+        held.append(site_guard.undo_gone(L, key))
+    off = after_the_first_removal(drives, monkeypatch, taps)
+    drives.press(drives.with_button("Undo"), "Undo")
+    drives.tick()
+    drives.tick()
+    assert off == ["Busy (drive there)"] and [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+    assert [x[1].split("any more. ")[1] for x in drives.bot.sent if "I stopped taking" in x[1]] == [
+        "The drive there is off already, the drive back is still on. Undo takes it off."]
+    assert held == ["", site_guard.REMOVED]
+
+
+def test_a_drive_whose_delete_lost_its_answer_is_read_back_before_he_is_told_which_stays(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    [key] = [x[0] for x in drives.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    google, asked = drives.gm.google, []
+    remove, read = google.remove, google.list_ours
+
+    def lost(address, block):
+        asked.append(block.title)
+        assert remove(address, block).kind == "ok"                  # Google took it off, and its answer didn't come
+        drives.ledger.set_meta(f"site_undo:{key}", "ab" * 8)        # its device is removed just then
+        return google_cal.Outcome("unknown")
+
+    def said():
+        return [x[1].split("any more. ")[1] for x in drives.bot.sent if "I stopped taking" in x[1]]
+    monkeypatch.setattr(google, "remove", lost)
+    drives.press(drives.with_button("Undo"), "Undo")
+    monkeypatch.setattr(google, "list_ours", lambda *a, **kw: read(*a, **kw) if not asked else (None, google_cal.Outcome("unknown")))
+    drives.tick()
+    drives.tick()
+    assert said() == [] and asked == ["Busy (drive there)"]         # not known yet: nothing said, nothing more comes off
+    monkeypatch.setattr(google, "list_ours", read)
+    drives.tick()
+    drives.tick()
+    assert said() == ["The drive there is off already, the drive back is still on. Undo takes it off."]
+    assert asked == ["Busy (drive there)"] and [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+
+
+def test_an_undo_whose_device_goes_once_both_drives_are_off_offers_no_other_undo(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    [key] = [x[0] for x in drives.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    real, calls = drives.gm.live.drive_cards.removed, []
+
+    def cut_off(k):
+        calls.append(k)
+        if len(calls) == 1:                                         # both are off; its last save isn't made
+            raise OSError("no")
+        real(k)
+    monkeypatch.setattr(drives.gm.live.drive_cards, "removed", cut_off)
+    drives.press(drives.with_button("Undo"), "Undo")
+    for _ in range(3):
+        if calls:
+            break
+        try:
+            drives.tick()
+        except OSError:
+            pass
+    assert calls and blocks(drives) == []
+    drives.ledger.set_meta(f"site_undo:{key}", "ab" * 8)
+    for _ in range(4):
+        go(drives)
+    assert blocks(drives) == [] and not [x for x in drives.bot.sent if "I stopped taking" in x[1]]
+
+
+def test_a_stopped_undo_still_works_once_the_appointment_has_moved(drives, monkeypatch):
+    quiet_family(drives)
+    o = mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    assert drives.gm.send_drive_receipts() == 1
+    drives.tick()
+    [key] = [x[0] for x in drives.ledger.db.execute("SELECT key FROM drive_cards WHERE receipt='shown'")]
+    after_the_first_removal(drives, monkeypatch, lambda: drives.ledger.set_meta(f"site_undo:{key}", "ab" * 8))
+    drives.press(drives.with_button("Undo"), "Undo")
+    drives.tick()
+    drives.tick()
+    [said] = [x for x in drives.bot.sent if "I stopped taking" in x[1]]
+    drives.feeds.window.occurrences.remove(o)
+    mine(drives, "Dentist", when(drives, days=3, hour=13), CLINIC)
+    for _ in range(3):
+        go(drives)
+    assert [b[0] for b in blocks(drives)] == ["Busy (drive back)"]
+    drives.press(said, "Undo")
+    for _ in range(3):
+        go(drives)
+    assert blocks(drives) == []
+
+
+def test_an_undo_google_keeps_refusing_holds_up_no_other_one(drives, monkeypatch):
+    quiet_family(drives)
+    mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    mine(drives, "Eye doctor", when(drives, days=5, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    cards, remove = drives.gm.live.drive_cards, drives.gm.google.remove
+    first, other = sorted(r["key"] for r in cards.own_rows())
+    row = drives.ledger.db.execute("SELECT event_id FROM family_gmail WHERE key=?", (family_gmail.leg_key(first, "there"),))
+    [refused] = row.fetchone()
+    monkeypatch.setattr(drives.gm.google, "remove", lambda address, block: google_cal.Outcome("failed", 403)
+                        if block.id == refused else remove(address, block))
+    for key in (first, other):
+        cards._set(key, receipt="removing")
+    drives.tick()
+    assert cards.removals() == [first] and len(blocks(drives)) == 2
+    monkeypatch.undo()
+    drives.tick()
+    assert cards.removals() == [] and blocks(drives) == []
+
+
+def test_an_undo_waiting_while_the_live_part_is_off_keeps_no_cancelled_drive_on(drives):
+    quiet_family(drives)
+    o = mine(drives, "Dentist", when(drives, days=3, hour=10), CLINIC)
+    go(drives)
+    go(drives)
+    cards = drives.gm.live.drive_cards
+    [key] = [r["key"] for r in cards.own_rows()]
+    cards._set(key, receipt="removing")
+    drives.live_on = False
+    drives.feeds.window.occurrences.remove(o)
+    for _ in range(3):
+        go(drives)
+    assert blocks(drives) == []
+    drives.live_on = True
+    go(drives)
+    assert cards.removals() == [] and blocks(drives) == []
+
+
+def test_an_undo_still_to_do_keeps_its_device_when_its_event_gets_a_new_key(drives):
+    cards = drives.gm.live.drive_cards
+    cards._upsert("k1", "own", "the dentist", drives.ledger.now() + timedelta(days=1))
+    drives.ledger.set_meta("site_undo:k1", "ab" * 8)
+    cards.rekey("k1", "k2")
+    assert drives.ledger.get_meta("site_undo:k2") == "ab" * 8 and drives.ledger.get_meta("site_undo:k1") is None
+
+
 def test_a_moved_appointments_drives_get_a_moved_card(drives):
     quiet_family(drives)
     start = when(drives, days=3, hour=10)
@@ -3020,8 +3230,9 @@ def test_the_remove_all_blocks_option_is_off_unless_plainly_on(tmp_path, text, o
     assert cleanup_from_options(str(tmp_path)) is on
 
 
-@pytest.mark.parametrize("tap", ["Take them off", "Keep them", "Take them off, on a device taken off his site since"])
-def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_before_his_go(drives, tap):
+@pytest.mark.parametrize("tap", ["Take them off", "Keep them", "Take them off, on a device taken off his site since",
+                                 "Take them off, on a device taken off his site after the first one came off"])
+def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_before_his_go(drives, tap, monkeypatch):
     feed_rig(drives)
     quiet_family(drives)
     dentist = vev("dentist", "Dentist", when(drives, days=2, hour=10), place=CLINIC)
@@ -3056,16 +3267,25 @@ def test_more_than_three_gone_at_once_asks_him_first_and_nothing_comes_off_befor
     drives.tick()
     assert len(asked()) == 1 and blocks(drives) == before and len(drives.google.writes()) == written
     drives.press(card, tap.partition(",")[0])
+    removed = lambda: drives.ledger.db.execute(                     # noqa: E731
+        "UPDATE choices SET consumed_update_id=? WHERE kind='drive_remove'", (2 ** 52 + 5,))
     if "since" in tap:                                              # nothing comes off, and he is asked again
-        drives.ledger.db.execute("UPDATE choices SET consumed_update_id=? WHERE kind='drive_remove'", (2 ** 52 + 5,))
+        removed()
+    if "after the first" in tap:                                    # nothing more comes off, and he is asked about the rest
+        after_the_first_removal(drives, monkeypatch, removed)
     fetch(drives, dentist, headers={"etag": '"x1"'})
     fetch(drives, dentist, headers={"etag": '"x2"'})
     drives.tick()
     if tap == "Take them off":
         assert len(blocks(drives)) == 2                             # the dentist's only
+    elif "after the first" in tap:
+        assert len(blocks(drives)) == len(before) - 1
+        fetch(drives, dentist, headers={"etag": '"x3"'})
+        drives.tick()
+        assert len(blocks(drives)) == len(before) - 1
     else:
         assert blocks(drives) == before
-    assert len(asked()) == (2 if "since" in tap else 1)
+    assert len(asked()) == (2 if "device" in tap else 1)
 
 
 def test_a_believed_shrink_asks_before_any_drive_comes_off(drives):
