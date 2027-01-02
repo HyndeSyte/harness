@@ -44,7 +44,7 @@ from .discord_api import DiscordError, escape
 from .discord_chat import PREFIX as DISCORD_PREFIX, RESUME, STOP
 from .engines import Engine
 from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAborted, iso
-from .mail_dates import HANDED, handed_on
+from .mail_dates import gone_on
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
 from .vault import LABELS, Vault
@@ -342,24 +342,21 @@ class Controller:
             log.warning("mail date for Family couldn't be offered: %s", str(e)[:80])
             return True
         owner = self.config.owner_user_id
-        with self.ledger.tx() as db:
-            job_id = handed_on(self.ledger, button[1]) if button else None
-            if job_id is not None and self.ledger.job(job_id)["state"] != "running":
-                return True                    # one Apply is one request: a stop fell right after it
-            if button and not db.execute("SELECT 1 FROM mail_dates WHERE key=? AND state='to_family'",
-                                         (button[1],)).fetchone():
-                return False                   # he said it's his since
-            if job_id is None:
-                job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
-                                                     f"{day:%a %b} {day.day}", kind="mail_family", db=db)
-                # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
-                self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
-                if button:
-                    site_guard.carry(self.ledger, job_id, *button, db)
-                    self.ledger.set_meta(HANDED + button[1], job_id, db)
+
+        def made(db):
+            """One Apply is one request: saved with its offer and the date's own move, so a stop leaves all or nothing."""
+            if button and not gone_on(button[1], db):
+                return None                    # he said it's his since
+            job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
+                                                 f"{day:%a %b} {day.day}", kind="mail_family", db=db)
+            # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
+            self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
+            if button:
+                site_guard.carry(self.ledger, job_id, *button, db)
+            return self.ledger.job(job_id)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never
         # reaches a calendar any other way (runner._offer puts anything else from mail on a card).
-        self.runner._offer(self.ledger.job(job_id), d, params, {"source": "mail", "tapped": True}, [], None)
+        self.runner._offer(None, d, params, {"source": "mail", "tapped": True}, [], None, made=made)
         return True
 
     def _check_adds(self) -> str:
