@@ -1,16 +1,18 @@
 // The buttons a thing has and the words for how a tap stands. What can be done is asked of the shared rules
 // (shared/act.ts), so nothing is offered here that home would turn down.
-import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, actSet, type ActOn, unwritten } from "../../shared/act";
+import { ACT_SAID, ACT_SENDING, ACT_TRYING, ACT_WHOLE, ACT_WHY, actSet, type ActOn } from "../../shared/act";
 import { atCap, isUnseen, type Kept, NO_WORD, NOT_SENT, undone } from "./act-keep";
 import { plusDays } from "./calendar";
-import { backLine, CAIN_HAS, holder, isAside, isHis, moveLine, ON_CAIN, onDay, type Cut, type One } from "./life";
+import { backLine, CAIN_HAS, cainLine, holder, isAside, isBlank, isHis, moveLine, ON_CAIN, onDay, type Cut, type One } from "./life";
 import { hidden, isBlind } from "./sums";
 import type { Thing } from "../../shared/life";
 
 const MIN = 60_000;
+// On Today two steps with an amount in them read the same, so whose it is comes from before (`settled`), not from the words again.
+const asked = ({ settled, blank, ...t }: One): Thing => (settled ? { ...t, who: settled.who, mine: undefined, next: blank ? undefined : t.next, steps: t.steps?.map(({ who: _, ...s }) => s) } : t);
 // Nothing is on a thing that is short here: what would turn it down may be the very part that is held back. Nor, without its
 // track, any of the four home takes only from all of it.
-export const can = (t: One, on: ActOn, today: string): boolean => on.act !== "undo" && !isBlind(t) && !(t.slim && ACT_WHOLE.includes(on.act)) && !("no" in actSet(t, on, today));
+export const can = (t: One, on: ActOn, today: string): boolean => on.act !== "undo" && !isBlind(t) && !(t.slim && ACT_WHOLE.includes(on.act)) && !("no" in actSet(asked(t), on, today));
 
 // His whole set, the likeliest first; of what is set aside, another day for it comes first. `later` is one button that opens the days. `apart`: what ends the whole thing, where he
 // may have done only its next step: that comes first then, and these stand by themselves. So they do on anything with steps,
@@ -76,12 +78,13 @@ export function picked(t: One, all: readonly Kept[], open = false): { by: Kept; 
 }
 
 /** Where a thing is now, asked of the thing itself: what he tapped is older than it. Nothing of one that isn't whole here. */
-const HAS = `${CAIN_HAS}.`, NEXT = "Cain works out what comes next.", TOLD = "Cain has been told.";
+const HAS = `${CAIN_HAS}.`, NEXT = "Cain works out what comes next.", TOLD = "Cain has been told.", WAITS = "It waits on Cain.";
 function nowLine(t: One | undefined, today: string): string {
   if (!t || t.end || isBlind(t)) return "";
   const back = backLine(t, today), who = holder(t);
   if (back) return t.back ? `It is set aside and comes back ${onDay(t.back, today)}.` : "It is set aside, with no day to come back.";
-  return who === "me" ? "It is yours to do now." : who === "cain" ? (unwritten(t.next) ? "It waits on Cain." : HAS) : `It waits on ${t.whom ?? "someone else"}.`;
+  if (who === "wait") return `It waits on ${t.whom ?? "someone else"}.`;
+  return t.told ? TOLD : who === "me" ? "It is yours to do now." : cainLine(t) === CAIN_HAS ? HAS : WAITS;
 }
 /** The day he named with a pick of his, and where the thing is now. */
 export const afterPick = (r: Kept, today: string, t?: One): string =>
@@ -120,7 +123,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
     // and while the thing is locked the no is all that is said: why would tell what it holds.
     if (OWN.includes(r.why ?? "")) return stop(r.why!);
     if (shut) return r.why ? "Not done." : "Not done. It didn't reach Cain.";
-    const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(t, r.on, today) : null;
+    const got = t && !isBlind(t) && r.on.act !== "undo" ? actSet(asked(t), r.on, today) : null;
     const why = got && "no" in got ? ACT_WHY[got.no] : r.why === ACT_SAID.changed && ACT_WHOLE.includes(r.on.act) ? NOT_ALL : r.why ? stop(r.why) : "It didn't reach Cain.";
     return `${r.on.act === "undo" ? "Not undone" : "Not done"}. ${why}`;
   }
@@ -130,7 +133,7 @@ export function tapLine(r: Kept, all: readonly Kept[], now: number, today: strin
   switch (on.act) {
     case "step":
       // Said until Cain has written what comes next, or the thing is over or another's.
-      return !t || (!t.end && holder(t) === "cain" && (isBlind(t) || unwritten(t.next))) ? `You did that. ${NEXT}` : `You did that. ${at}`.trim();
+      return !t || (!t.end && holder(t) === "cain" && (isBlind(t) || isBlank(t))) ? `You did that. ${NEXT}` : `You did that. ${at}`.trim();
     case "done":
       return `${(open ? r.thing : hidden(r.thing)).steps ? ALL_DONE : "Done"}. ${at}`.trim();
     case "gone":
@@ -161,8 +164,8 @@ export const wentLine = (r: Kept, all: readonly Kept[], now: number, today: stri
 export function underLine(line: string, t: One, today: string): string {
   const move = moveLine(t, today);
   if (move === CAIN_HAS && line === HAS) return GAVE;
-  const end = t.told ? TOLD : move === CAIN_HAS ? HAS : move === ON_CAIN ? NEXT : null;
-  return end && line.endsWith(` ${end}`) ? line.slice(0, -end.length - 1) : line;
+  const end = (t.told ? [TOLD] : move === CAIN_HAS ? [HAS] : move === ON_CAIN ? [NEXT, WAITS] : []).find((s) => line.endsWith(` ${s}`));
+  return end ? line.slice(0, -end.length - 1) : line;
 }
 // How long a tap's line stays in sight: while it waits, two minutes once it went through. When it didn't, until he
 // has seen it (ActKeep.drew), and ten minutes from then.

@@ -87,7 +87,7 @@ export interface Thing {
   ends?: string; // what finished looks like
   choice?: Choice;
   steps?: Step[]; // a big thing's track, three to seven in order: those done, the one now, those later. All done has no now
-  slim?: true; // set by fitLife alone: its track stayed home, as the list was too long
+  slim?: true; // it has a track that isn't here: the list was too long for it (fitLife), or it can't be read (cleanLife, readable). Never written in the record
   moved?: string; // the day it last moved
   from?: string; // where this is known from: "your message", "an email from the county"
   on?: string; // the day of that source
@@ -301,6 +301,7 @@ export function whoOf(t: Pick<Thing, "who" | "next" | "steps" | "end"> & { mine?
   return mine != null ? "me" : "cain"; // his part is the only move written
 }
 const without = (t: unknown, gone: keyof Thing): unknown => pick(t, THING_FIELDS.filter((f) => f !== gone));
+const trackless = (t: unknown) => ({ ...(without(t, "steps") as object), slim: true }); // his page has to say that there is one
 /** A thing with less of its track, as a page may have it: without the notes, without the track but told so (both fitLife), and without it, as an older page knows none. */
 export const lighter = ({ steps, ...rest }: Thing): Thing[] => (steps ? [{ ...rest, steps: steps.map(({ note: _, ...s }) => s) }, { ...rest, slim: true }, rest] : []);
 // A thing with only the places that are sound, and which weren't. Of more than three none is better than another, so all go.
@@ -437,7 +438,7 @@ export function cleanLife(d: Life): { list: Life; left: string[]; odd: string[] 
   const things: Thing[] = [], at: number[] = [];
   for (const [i, raw] of d.things.entries()) {
     const [neatly, opts] = plainOpts(neatThing(raw)), [whole, lost] = plainWhere(neatly), track = isPlainObject(whole) ? stepsProblem(whole.steps, last) : null;
-    const [t, mark] = unmark((track ? without(whole, "steps") : whole) as Thing, THING.shows);
+    const [t, mark] = unmark((track ? trackless(whole) : whole) as Thing, THING.shows);
     const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
     if (p) { left.push(`things[${i}]: ${p}`); continue; }
     for (const why of [opts, lost, track, mark]) if (why) left.push(`things[${i}]: ${why}`);
@@ -502,11 +503,11 @@ export function fitLife(d: Life): Life {
 // The words that may grow. One this page doesn't know yet, in the shape of a word, is a newer home's, no fault.
 const GROW: [string, readonly string[]][] = [["a", AREAS], ["who", WHO], ["when", WHEN], ["end", ENDS]];
 const newer = (o: unknown) => isPlainObject(o) && GROW.some(([f, list]) => typeof o[f] === "string" && /^[a-z]{1,16}$/.test(o[f]) && !list.includes(o[f]));
-// A track, a place (`where`) or an option's `day` or `who` this page finds unsound, for a newer home's too, goes alone.
+// A track, a place (`where`) or an option's `day` or `who` this page finds unsound, for a newer home's too, goes alone; a track leaves its mark (`slim`).
 function readable(d: unknown): unknown {
   if (!isPlainObject(d) || !Array.isArray(d.things) || !Array.isArray(d.duties)) return d;
   const day = isMoment(d.made) ? dayAt(d.tz) : null, last = day?.(d.made as string);
-  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? without(t, "steps") : t)).map((t) => plainOpts(plainWhere(t)[0])[0]), duties = d.duties.filter((t) => !newer(t));
+  const things = d.things.filter((t) => !newer(t)).map((t) => (last && has(t, "steps") && stepsProblem(t.steps, last) ? trackless(t) : t)).map((t) => plainOpts(plainWhere(t)[0])[0]), duties = d.duties.filter((t) => !newer(t));
   return { ...d, things, duties, more: addMore(d.more as number, d.things.length - things.length + d.duties.length - duties.length) };
 }
 // Each opened thing, as home sent it: beside the list and never in it, so nothing here is shown or sealed.

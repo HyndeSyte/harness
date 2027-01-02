@@ -18,7 +18,7 @@
 // A wrong mark shows an amount. Nothing here can tell.
 import { type Duty, type Thing } from "../../shared/life";
 import { isDay } from "../../shared/sealed";
-import { bindDay, byDay, dangerLine, holder, isAside, isOpen, isPrivate, nextDay, turnLine, type Cut, type Need, type One } from "./life";
+import { bindDay, byDay, dangerLine, holder, isAside, isBlank, isOpen, isPrivate, nextDay, turnLine, type Cut, type Need, type One } from "./life";
 import type { AreaId } from "./shapes";
 
 // All that is said of a thing without a mark, from its part of life alone.
@@ -54,7 +54,7 @@ export function hidden(t: One, cut: Cut = "shut", today?: string): One {
   const bind = cut === "shut" ? bindDay(short) : null, next = bind && today ? nextDay(short, today) : bind, gone = !!today && bind !== next && bind! < today;
   const days = next ? { by: next } : { by: t.by, guess: t.guess, decideBy: cut === "shut" ? undefined : short.decideBy };
   // Whose it is is settled here, while what settles it is still on the thing: shut and open, every page counts the same.
-  return { k, t: t.shows === "name" && !own ? t.t : NO_NAME[a], a, who: holder(t), row, when: gone ? "now" : when, ...days, back: gone ? undefined : back, moved, on, end, ended, danger, told: (cut === "open" && t.told === true) || undefined, bare: (cut === "open" && !own && isBare(t)) || undefined, cut };
+  return { k, t: t.shows === "name" && !own ? t.t : NO_NAME[a], a, who: holder(t), row, when: gone ? "now" : when, ...days, back: gone ? undefined : back, moved, on, end, ended, danger, told: (cut === "open" && t.told === true) || undefined, blank: (cut === "open" && isBlank(t)) || undefined, bare: (cut === "open" && !own && isBare(t)) || undefined, cut };
 }
 // What could hurt someone and isn't asked of him above: who has it now. It is said and never counted, since it isn't his move.
 // Of health and money neither its name nor who it waits on is said here, whatever its mark says. Health's are one row, with

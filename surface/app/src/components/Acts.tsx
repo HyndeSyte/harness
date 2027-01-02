@@ -128,10 +128,10 @@ export function ThingActs({ t, today, choose, led, under, around = (all, whole) 
   // Of what is set aside, its first button is another day, and the colour is on the one that brings it back.
   const lead = rest[0] === "later" && rest[1] === "back" ? "back" : rest[0];
   const choices = !held && holder(t) !== "wait" ? picks : [], asks = typeof days === "number" && choices[days]?.day ? days : null;
-  // By its words too: a finger on one as a new list comes must not come up on another. It reads Pick under its option's name, and is called by that name.
+  // By all of it too: a finger on one as a new list comes must not come up on another, and two may have one name. It reads Pick under its option's name, and is called by that name.
   const pick = (i: number) => {
     const o = choices[i];
-    return o ? <Button key={`${i} ${o.t}`} name="Pick" label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} expanded={o.day && days === i} onPress={() => (o.day ? setDays(days === i ? null : i) : go({ act: "pick", pick: String(i) }))} testID={`pick-${i}`} /> : null;
+    return o ? <Button key={`${i} ${JSON.stringify(o)}`} name="Pick" label={`Pick: ${called(i)}`} kind={i === t.choice!.pick ? first : "soft"} expanded={o.day && days === i} onPress={() => (o.day ? setDays(days === i ? null : i) : go({ act: "pick", pick: String(i) }))} testID={`pick-${i}`} /> : null;
   };
   const list = asks === null ? null : { of: asks, list: <Days key={asks} ask={`${called(asks)}: which day?`} t={t} today={today} on={(day) => ({ act: "pick", pick: String(asks), day })} go={go} /> };
   const button = (o: Exclude<Offer, "later">, kind: "go" | "soft" | "quiet") => {
@@ -159,7 +159,7 @@ export function ThingActs({ t, today, choose, led, under, around = (all, whole) 
         <>
           {picks.length && holder(t) === "wait" ? <Say as="quiet" style={styles.can} testID="picks-wait">{ACT_WHY.waits}</Say> : null}
           <View style={styles.acts}>
-            {picks.length ? <Button name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" /> : null}
+            {picks.length ? <Button key={`none ${JSON.stringify(t.choice)}`} name="None of these" label="None of these: Cain looks again" onPress={() => go({ act: "pick", pick: "none" })} testID="pick-none" /> : null}
             {rest.map((o) =>
               o === "later" ? (
                 <Button key={o} name={picks.length ? "Ask me on a day" : OFFER.later} label={`${picks.length ? "Ask me on a day" : OFFER.later}: ${name}`} expanded={days === "later"} onPress={() => setDays(days === "later" ? null : "later")} testID="act-later" />

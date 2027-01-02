@@ -224,11 +224,11 @@ const opened = async (over: Partial<Thing>, see: () => void | Promise<void>, as 
     delete (globalThis as { surfaceLife?: unknown }).surfaceLife;
   }
 };
-test("a thing whose steps didn't fit says how to go on, with its next step to read and none of the four buttons home takes only with its track", () =>
+test("a thing whose steps stayed home says how to go on, with its next step to read and none of the four buttons home takes only with its track", () =>
   opened({ mine: undefined, next: "Ask for two samples", steps: undefined, slim: true }, () => {
-    expect([screen.getByTestId("slim").textContent, screen.queryAllByText("Ask for two samples").length, ...["act-step", "act-take", "act-done", "act-gone"].map((id) => screen.queryByTestId(id)), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. Tell Cain what you did, or what you want done.", 1, null, null, null, null, true]);
+    expect([screen.getByTestId("slim").textContent, screen.queryAllByText("Ask for two samples").length, ...["act-step", "act-take", "act-done", "act-gone"].map((id) => screen.queryByTestId(id)), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps can't be shown here. Tell Cain what you did, or what you want done.", 1, null, null, null, null, true]);
   }), 20_000);
-test.each(["all", "name", undefined] as const)("with the lock shut and only %s of it to show, one whose steps didn't fit offers none of the four, and keeps its mark or nothing", (shows) =>
+test.each(["all", "name", undefined] as const)("with the lock shut and only %s of it to show, one whose steps stayed home offers none of the four, and keeps its mark or nothing", (shows) =>
   opened({ next: "Ask for two samples", steps: undefined, slim: true, shows }, async () => {
     act(shut);
     const t = hidden({ ...of("Recital tickets"), steps: undefined, slim: true, shows });
@@ -321,9 +321,26 @@ test("on Today, which says no amount, a thing keeps its owner, and his move its 
     cleanup();
   }
 });
-test("a track that had no room says so where it would stand, on its sheet and among the big ones, and its thing is still one of steps", () =>
+test("Today has the same button for a thing as its own page, whatever words an amount took with it, and no amount in it", () => {
+  const pays = ["Pay $40 down", "Sort the $900 wood"], made = ["Cain works out what comes next.", afterStep(pays[0])], wrong: unknown[] = [];
+  const all = (t: One) => JSON.stringify([rowOffer(t, TODAY), offered(t, TODAY)]);
+  for (const who of ["me", "cain", "wait"] as const) for (const has of [undefined, "me", "cain", "wait"] as const) for (const next of [undefined, "Ask for two samples", ...pays, ...made]) for (const mine of [undefined, ...pays]) for (const on of [pays[1], null]) {
+    const t: One = thing({ who, next, mine, steps: on === null ? undefined : [{ t: on, s: "now", ...(has && { who: has }) }, { t: "Build it", s: "later" }, { t: "Paint it", s: "later" }] }), bare = sumless(t);
+    if (all(bare) !== all(t) || JSON.stringify(bare).includes("$")) wrong.push([who, has, next, mine, on, all(t), all(bare)]);
+  }
+  expect([wrong.length, wrong[0]]).toEqual([0, undefined]);
+  // Both with an amount, the one that is on waiting on someone else: his own next step keeps its button.
+  const t = sumless(thing({ next: pays[0], steps: STEPS.map((s) => (s.s === "now" ? { ...s, t: pays[1], who: "wait" } : s)) }));
+  expect([t.next, rowOffer(t, TODAY)]).toEqual([SHORT, "step"]);
+});
+test("a track that can't be read keeps what ends the whole thing off its page, for he never saw it", () => {
+  const list = (steps: Step[]) => cleanLife({ v: 1, made: `${TODAY}T12:00:00Z`, tz: "UTC", things: [thing({ k: "a".repeat(22), next: "Call", steps })], more: 0, duties: [] }).list.things[0]!;
+  const all = (t: One) => { const { first, apart } = offered(t, TODAY); return [...first, ...apart]; };
+  expect([all(list(STEPS)), all(list(STEPS.slice(1)))]).toEqual([["step", "later", "done", "gone"], ["later"]]);
+});
+test("a track that isn't here says so where it would stand, on its sheet and among the big ones, and its thing is still one of steps", () =>
   opened({ mine: undefined, next: undefined, steps: undefined, slim: true }, () => {
-    expect([text("slim"), times("didn't fit"), screen.queryByTestId("steps"), screen.queryByTestId("apart"), screen.queryByTestId("act-done"), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps didn't fit. Tell Cain what you did, or what you want done.", 1, null, null, null, true]);
+    expect([text("slim"), times("can't be shown"), screen.queryByTestId("steps"), screen.queryByTestId("apart"), screen.queryByTestId("act-done"), screen.queryByTestId("act-later") !== null]).toEqual(["Its steps can't be shown here. Tell Cain what you did, or what you want done.", 1, null, null, null, true]);
     const t = thing({ steps: undefined, slim: true, next: undefined }), sick = thing({ a: "health", steps: undefined, slim: true, shows: "all" });
     // Home takes these four only from all of it (ACT_WHOLE), so they aren't offered here. The others are.
     const all = (o: Partial<Thing>) => { const { first, apart } = offered({ ...t, ...o }, TODAY); return [...first, ...apart]; };
@@ -332,14 +349,14 @@ test("a track that had no room says so where it would stand, on its sheet and am
     expect([all(hidden(sick)), all(hidden({ ...sick, slim: undefined }))]).toEqual([[], []]);
     cleanup();
     render(<BigOnes things={[t]} today={TODAY} onThing={() => {}} />);
-    expect([text("place"), screen.queryByTestId("bar"), screen.getByTestId(`big-${t.k}`).getAttribute("aria-label")]).toEqual(["Its steps didn't fit", null, expect.stringMatching(/Its steps didn't fit, needs you/)]);
+    expect([text("place"), screen.queryByTestId("bar"), screen.getByTestId(`big-${t.k}`).getAttribute("aria-label")]).toEqual(["Its steps can't be shown here", null, expect.stringMatching(/Its steps can't be shown here, needs you/)]);
   }), 20_000);
 test("with no step on, a thing that is over says how it ended, not that it isn't done", () => {
   const say = (o: Partial<Thing>) => stepSay(thing({ steps: ALL_DONE, ended: TODAY, ...o }), TODAY);
   expect([say({ end: "done" }), say({ end: "gone" })]).toEqual([expect.stringMatching(/^Every step is done, done /), expect.stringMatching(/^Every step is done, let go/)]);
   expect(stepSay(thing({ end: "done", ended: TODAY }), TODAY)).toMatch(/, not done$/);
-  // Only one that had steps and lost them for room says they didn't fit.
-  expect([say({ end: "done", steps: undefined }), say({ end: "gone", steps: undefined, slim: true })]).toEqual([expect.stringMatching(/^Done /), expect.stringMatching(/^Its steps didn't fit, let go /)]);
+  // Only one that had steps and came without them says they can't be shown.
+  expect([say({ end: "done", steps: undefined }), say({ end: "gone", steps: undefined, slim: true })]).toEqual([expect.stringMatching(/^Done /), expect.stringMatching(/^Its steps can't be shown here, let go /)]);
 });
 test("a health thing's steps are in no word of what a page gets while the lock is shut: not as the next step or his part either", () => {
   for (const next of ["Choose the wood", afterStep("Choose the wood"), "Build it"]) expect(JSON.stringify(hidden(thing({ a: "health", shows: "all", next, mine: "Choose the wood" })))).not.toMatch(/Measure|Choose the wood|Build it/);

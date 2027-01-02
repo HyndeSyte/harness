@@ -684,6 +684,11 @@ test("tracks that don't fit: their things say so, and the log and Cain hear how 
   expect([(await x.open(d)).things.some((t) => t.slim), x.told.length]).toEqual([false, 1]);
   x.s.text = list(n); await x.look(x.life, MIN); await x.look(x.life, MIN);
   expect([x.told.length, [...x.logs, ...x.told].filter((l) => PRIVATE.test(l))]).toEqual([2, []]);
+  // One whose steps aren't sound has none there either, and says so; but it is named as that, and never laid on the list's length.
+  const z = await setup(file([thing(1, "Zebra gate", { steps: steps.slice(1) }), thing(2)])), e = await z.add(A);
+  await z.look();
+  expect([(await z.open(e)).things.map((t) => t.slim), z.told]).toEqual([[true, undefined], [expect.stringContaining("1 left out: things[0]: steps: ")]]);
+  expect([...z.logs, ...z.told].filter((l) => l.includes("too long") || PRIVATE.test(l))).toEqual([]);
   // A much shorter list isn't sent at its first look, so nothing is said to have gone without its steps until it is.
   const y = await setup(file([thing(1)])), short = JSON.parse(list(n)) as { things: unknown[] };
   await y.add(A); await y.look();

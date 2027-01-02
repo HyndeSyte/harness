@@ -203,7 +203,7 @@ describe("his things", () => {
         expect(left[0]).toStartWith(`things[0]: ${says}`);
         expect(left[0]).not.toMatch(/ebra|zzz/);
         const { steps: _, ...bare } = put(null, { shows: "all" }).things[0];
-        expect([list.things, list.more, lifeProblem(list)]).toEqual([cleanLife({ ...put(null), things: [bare] }).list.things, 0, null]);
+        expect([list.things, list.more, lifeProblem(list)]).toEqual([cleanLife({ ...put(null), things: [bare] }).list.things.map((t) => ({ ...t, slim: true })), 0, null]); // and says that it has one
       }
     });
     test("its words are words: a sum in one takes the mark `all` off, and only what the rules name is sealed", () => {
@@ -226,7 +226,7 @@ describe("his things", () => {
         const p = await sealed.seal(road, pi.privateKey, d, boxes, N);
         const at = await openLife(one.privateKey, inbox, DEV, p);
         if (typeof at === "string") throw new Error(at);
-        expect([at.things, at.more]).toEqual([[JSON.parse(JSON.stringify(bare))], 0]);
+        expect([at.things, at.more]).toEqual([[{ ...JSON.parse(JSON.stringify(bare)), slim: true }], 0]);
         expect(asItCame(at.things[0]!)).toEqual(JSON.parse(JSON.stringify(d.things[0])));
       }
     });
@@ -236,7 +236,7 @@ describe("his things", () => {
       d.things[0].a = "boats"; d.things[1].zebra = "Forty stripes"; d.things[2].steps = run("ddnlllll");
       const at = await openLife(one.privateKey, inbox, DEV, await sealed.seal(road, pi.privateKey, d, boxes, N));
       if (typeof at === "string") throw new Error(at);
-      expect(at).toEqual(life({ things: life().things.slice(1), more: 1 }));
+      expect(at).toEqual(life({ things: life().things.slice(1).map((t, i) => (i === 1 ? { ...t, slim: true as const } : t)), more: 1 }));
       expect(JSON.stringify(at)).not.toMatch(/stripes|Part/);
       expect(at.things.map(asItCame)).toEqual(d.things.slice(1));
       expect(asItCame(thing())).toEqual(thing()); // one that came from nowhere is itself

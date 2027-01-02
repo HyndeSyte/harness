@@ -138,7 +138,10 @@ describe("what is offered, and how it is said", () => {
     expect(both({ act: "take" }, cain)).toEqual(["Cain has it.", "You gave it to Cain.", "Cain has it"]);
     expect(both({ act: "back" }, cain)).toEqual(["Brought back. Cain has it.", "Brought back.", "Cain has it"]);
     // Nothing is said to be in his hands while the thing itself says it waits on him.
-    expect(both({ act: "back" }, wrote).slice(1)).toEqual(["Brought back. It waits on Cain.", "Waiting on Cain"]);
+    expect(both({ act: "back" }, wrote).slice(1)).toEqual(["Brought back.", "Waiting on Cain"]);
+    expect(both({ act: "take" }, wrote).slice(1)).toEqual(["You gave it to Cain.", "Waiting on Cain"]);
+    // After none of these its page says that Cain has been told, and so does any other tap's line.
+    expect(both({ act: "back" }, { ...cain, told: true })).toEqual(["Brought back. Cain has been told.", "Brought back.", "You said none of these. Cain has been told."]);
     expect(both({ act: "pick", pick: "none" }, { ...cain, told: true }).slice(0, 2)).toEqual(["You said none of these. Cain has been told.", "You said none of these."]);
     expect(both({ act: "step" }, {})[1]).toBe("You did that. It is yours to do now.");
   });
