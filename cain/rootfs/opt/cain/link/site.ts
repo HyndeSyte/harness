@@ -48,7 +48,7 @@
 // for each device whose box key the Pi knows: every device he added reads the whole conversation.
 // Review round 1: a reply joins only when it names the message by id; the drop goes only on the broker's receipt for
 // that message (receipts), which also marks the entry, so his site says whether Cain has it; the device and its key are read again right before a commit; nonces are scoped by device and
-// purpose (talk.ts talkKey); what can't be finished while home is well waits apart, so the queue goes on (park, retryStuck);
+// purpose (talk.ts talkKey); what can't be finished waits apart, so the queue goes on (park, retryStuck);
 // a thread file that can't be read raises the alarm and is never written over.
 // Review round 1 of 0.30.0: a message Cain's session has had ANSWER_WAIT_MS with no answer threaded to it reminds Cain once,
 // naming the copy's id to reply to, and his site says so; none ANSWER_WAIT_MS after that raises the alarm once (answerWatch).
@@ -106,7 +106,7 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // the digest of its signed envelope: that very envelope is taken again without its clock check, and no other is.
 // stuck (review round 1): what couldn't be finished, waiting apart so the queue goes on (SiteAnswers.park).
 type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
-// What an entry is kept apart under: an answer's by all its nonces, for each of a batch is spent by itself (one).
+// What an entry is kept apart under: an answer's by all its nonces.
 const answersOf = (b: Envelope): Answer[] => b.kind === "batch" ? b.batch.answers : b.kind === "answer" || b.kind === "strong" ? [b.answer] : [];
 const isTalk = (b: Envelope): b is TalkEnvelope => b.kind === "message" || b.kind === "box";
 const entryKey = (b: Envelope): string => b.kind === "message" ? talkKey(b.message.device, b.kind, b.message.nonce) : b.kind === "box" ? talkKey(b.box.device, b.kind, b.box.nonce)
@@ -147,7 +147,6 @@ const retryWait = (tries: number) => Math.min(TALK_RETRY_MS * 2 ** Math.max(0, t
 export const CODE_KEEP_MS = 30 * 24 * 3600_000;
 // An entry's seq more than this past the Pi's clock is no real one (seq is the Worker's clock in milliseconds).
 export const SEQ_AHEAD_MS = 24 * 3600_000;
-// What a good answer of the Worker's queue holds, in its order.
 async function entriesOf(r: Response): Promise<QueueEntry[]> {
   if (r.status !== 200) throw new Error(`status ${r.status}`);
   const j: any = await r.json(), list = Array.isArray(j) ? j : j?.entries;
@@ -606,20 +605,19 @@ export class SiteAnswers {
   }
 
   // -- one entry ---------------------------------------------------------------
-  // Settled, dropped or set apart: the queue goes on after it. It throws only while home can't read or save its own files: then
-  // the entry, and all behind it, stays in the queue.
+  // Settled, dropped or set apart. It throws only while home can't read or save its own files: then the queue stays as it is.
   async settle(entry: QueueEntry): Promise<"done"> {
     const problem = envelopeProblem(entry?.body);
     if (problem) { this.log(`entry ${entry?.seq} isn't a well-formed answer (${problem}); dropped`); return "done"; }
     const b = entry.body as Envelope;
-    // It waits apart already, its signature checked: a copy adds nothing, and nothing else under its key takes its place.
+    // It waits apart already: a copy adds nothing.
     if (this.d.store.state().stuck?.[entryKey(b)]) { this.log(`entry ${entry.seq} comes again while it waits apart; dropped`); return "done"; }
     if ((await this.attempt(entry.seq, b)) === "retry") this.park(entry.seq, b);
     return "done";
   }
-  // One try of it. "retry": it isn't finished. What goes wrong before its signature was good sets nothing apart: a failed read
-  // or write leaves it in the queue, anything else drops it. After that a failed read or write is tried again, and so is a
-  // message whatever went wrong; any other error would come back every time, so it ends it, in words.
+  // One try of it. "retry": it isn't finished. Before its signature was good a failed read or write leaves it in the queue,
+  // anything else drops it. After that a failed read or write is tried again, a message whatever went wrong; any other error
+  // would come back every time, so it ends it, in words.
   private async attempt(seq: number, b: Envelope): Promise<"done" | "retry"> {
     this.signed = !!this.d.store.state().stuck?.[entryKey(b)];
     this.failWhy = "home or Discord couldn't be reached";
@@ -634,9 +632,8 @@ export class SiteAnswers {
       return "done";
     }
   }
-  // When an entry reached home: what its age is judged by, and the latest an answer counts as given. Waiting here makes
-  // nothing too old, up to SEEN_MS. Only home's own clock says it, for that very signed envelope, set apart or shown at
-  // every poll since (see): the Worker's times could let an old one in. Polls that fail for ALARM_AFTER_MS end it.
+  // When an entry reached home, by home's own clock: its age is judged by that, so waiting here makes nothing too old, up to
+  // SEEN_MS. It holds for that very envelope, set apart or shown at every poll since; polls failing for ALARM_AFTER_MS end it.
   private seen = new Map<string, number>();
   private missed: number | null = null;           // the first of the looks failing now
   private since(b: Envelope): number {
@@ -655,7 +652,7 @@ export class SiteAnswers {
     const devices = this.d.store.devices();
     const dev = devices.find((x) => x.id === deviceId);
     const answers = answersOf(b);
-    // One set apart had a good signature: his site says it didn't go in.
+    // One set apart had a good signature: it gets a word.
     const gone = (): "done" => {
       if (this.d.store.devicesLost()) throw new Unread(LOST);
       if (key in stuck) this.endNew(answers.map((a) => a.nonce), "refused", "its device isn't on the list any more");
@@ -671,7 +668,7 @@ export class SiteAnswers {
     } else if (b.kind === "batch") {
       if (!(await verifyDeviceSig(raw, bytesOf(b.batch), b.sig))) { this.log(`entry ${seq}: its signature doesn't verify; dropped`); return "done"; }
     } else {
-      const v = await verifyAssertion(dev.passkey, b.answer, b.assertion, key in stuck ? 0 : dev.count);   // set apart, it may come after a later one; its nonce lets it in once
+      const v = await verifyAssertion(dev.passkey, b.answer, b.assertion, key in stuck ? 0 : dev.count);   // set apart, it may come after a later one
       if (!v.ok) { this.log(`entry ${seq}: its passkey assertion was refused (${v.why}); dropped`); return "done"; }
       count = v.count;
     }
@@ -688,8 +685,7 @@ export class SiteAnswers {
       if (this.removeLapsed(dev.id, signer)) this.log(`entry ${seq} came from a device unused for 120 days; it lapsed and was removed`);
       return "done";
     }
-    // His answers on one card go in as he gave them: one behind one that waits, waits too, and so
-    // does all he sent with it.
+    // His answers on one card go in as he gave them: one behind one that waits, waits too, with all he sent with it.
     const { stuck: apart = {}, nonces } = this.d.store.state();
     const before = Object.entries(apart).filter(([k, s]) => k !== key && s.seq < seq).flatMap(([, s]) => answersOf(s.env)).filter((a) => nonces[a.nonce] === undefined);
     if (answers.some((a) => before.some((x) => x.card === a.card))) { this.failWhy = "an earlier answer on that card waits"; return "retry"; }
@@ -1159,12 +1155,10 @@ export class SiteAnswers {
     return true;
   }
 
-  // What couldn't be finished while home is well waits apart (site-state.json stuck), and the queue goes on. Only a later
-  // answer on the same card waits for it (settleAnswers). Saving it apart also shows that home is well: where that fails
-  // nothing moves (settle).
-  // A message is tried again after TALK_RETRY_MS, doubling; posted TALK_TRIES_MAX times, and surely not in his DM, it ends as
-  // couldn't be delivered. An answer and a set-up are tried every TALK_RETRY_MS until they go in or what
-  // they are for is over: the card answered, closed or run out. ALARM_AFTER_MS raises the alarm.
+  // What couldn't be finished while home is well waits apart (site-state.json stuck). Only a later answer on the same card
+  // waits for it. Where it can't be saved nothing moves (settle). A message is tried again after TALK_RETRY_MS, doubling;
+  // posted TALK_TRIES_MAX times, and surely not in his DM, it ends. An answer and a set-up are tried
+  // every TALK_RETRY_MS until they go in or what they are for is over. ALARM_AFTER_MS raises the alarm.
   private park(seq: number, b: Envelope): void {
     const st = this.d.store.state();
     st.stuck = { ...st.stuck, [entryKey(b)]: { seq, env: b, tries: 1, first: this.since(b), next: this.again(b, 1), why: this.failWhy.slice(0, 200) } };
@@ -1182,7 +1176,7 @@ export class SiteAnswers {
       if (r === "done") { if (st.stuck?.[key]) { st.stuck = stuck; this.d.store.saveState(st); } continue; }
       // One whose copy is in his DM is never given up on: it only still has to reach Cain's session, or the calendar App,
       // which may have acted on it (his site says it waits, and the alarm stands).
-      const tries = s.tries + 1;   // of waiting: how often it was posted is on its mark (settleTalk)
+      const tries = s.tries + 1;   // of waiting, not of posting
       st.stuck = { ...stuck, [key]: { ...s, tries, next: this.again(s.env, tries), why: this.failWhy.slice(0, 200) } };
       this.d.store.saveState(st);
     } catch (e) { this.log(`couldn't try what waits, or save how it went (${String(e).slice(0, 80)}); tried again at the next poll`); }
@@ -1557,7 +1551,7 @@ export class SiteAnswers {
       // No more is taken than his site can be told of at once (ANSWERS_MAX), so what waits to be said there is never cut.
       const st1 = this.d.store.state(), owing = [...(st1.says ?? []), ...this.untold].filter((x) => !this.listed(x)).length;
       if (owing + Object.keys(st1.pressing ?? {}).length > ANSWERS_MAX - BATCH_MAX) { this.failed("his site can't be told how his answers went"); return n; }
-      // What it throws is home's own trouble: the entry stays, the rest wait behind it, and the poll counts as failed.
+      // What it throws is home's own trouble: the entry stays, and the rest behind it.
       try { await this.settle(entry); } catch (e) { this.failed(String(e), e instanceof Unread && lost() ? "site-devices" : undefined); return n; }
       if ((held ||= lost())) continue;
       const st = this.d.store.state();
@@ -1565,7 +1559,7 @@ export class SiteAnswers {
       this.d.store.saveState(st);
       n++;
     }
-    // What waits apart, after the queue's own entries: also while the list is lost, for a set-up ends that.
+    // What waits apart: also while the list is lost, for a set-up ends that.
     try { await this.retryStuck(); } catch (e) { this.log(`couldn't try what waits again: ${String(e).slice(0, 80)}`); }
     if (held) { this.failed(LOST, "site-devices"); return n; }
     const st = this.d.store.state();
