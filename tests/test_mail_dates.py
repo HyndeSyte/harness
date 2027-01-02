@@ -1400,6 +1400,38 @@ def test_his_apply_before_the_app_read_its_own_lost_answer_asks_again_too(g, mon
     assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
 
 
+@pytest.mark.parametrize("second", ["answered", "lost"])
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_second_change_by_the_app_after_a_lost_answer_is_still_not_his(g, monkeypatch, second, gone):
+    """The App made it busy, its answer lost, then gave it an address: his Apply asks again by the newest version, and the
+    next one moves it. With his device off as well, the card says both."""
+    def lost(uid):
+        raise OSError("the App stopped")
+    key, uid = _card_then_an_address(g, monkeypatch, then=lost, free=True)
+    g.md.run(paused=False)                                              # reads the lost answer
+    real = g.client.change
+    if second == "lost":
+        monkeypatch.setattr(g.client, "change", lambda *a: real(*a) and google_cal.Outcome("unknown", ""))
+    g.box.messages.append(msg(3, "Service reminder", sender=DEALER))
+    read(g)
+    monkeypatch.setattr(g.client, "change", real)
+    g.md.run(paused=False)
+    assert g.google.events[uid]["location"] == PLACE and _by_event(g, uid)["busy"] == BUSY
+    if gone:
+        with monkeypatch.context() as mp:
+            mp.setattr(site_guard, "why_button", lambda *a: site_guard.BACK)
+            _apply_again(g, key)
+    else:
+        _apply_again(g, key)
+    g.c.outbox.flush()
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-13"
+    assert "so it needs a new tap" in g.bot.sent[-1][1] and (site_guard.BACK in g.bot.sent[-1][1]) == gone
+    _apply_again(g, key)
+    g.c.outbox.flush()
+    assert appt_of(g)[1]["start"]["dateTime"][:10] == "2026-11-20"
+    assert not any("the event changed" in x[1] or "changed on your calendar since the card" in x[1] for x in g.bot.sent)
+
+
 @pytest.mark.parametrize("his", [False, True])
 @pytest.mark.parametrize("stop", ["after the write", "at the card", "at the digest's line"])
 def test_a_stop_anywhere_in_the_apps_own_change_leaves_all_of_it_to_the_next_look(g, monkeypatch, stop, his):
