@@ -88,7 +88,7 @@ function worker() {
 
 async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTokens?: boolean } = {}) {
   const hold: { site: SiteAnswers | null } = { site: null };
-  const r = rig({ extra: { siteEnroll: (id: string, yes: boolean) => hold.site!.enrollAnswer(id, yes),
+  const r = rig({ extra: { siteEnroll: (...a: [string, boolean, string | undefined, string]) => hold.site!.enrollAnswer(...a),
     siteForget: (id: string) => hold.site!.forgetAnswer(id),
     siteSettled: (x: any) => hold.site!.settled(x), siteRetryMs: 1, ...(o.extra ?? {}) } });
   const dir = mkdtempSync(join(tmpdir(), "cain-site-"));

@@ -998,7 +998,7 @@ export interface Deps {
   // the HTTP status and body; null when it didn't answer). Absent: such an answer is refused, never pressed blind.
   press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
   // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
-  siteEnroll?: (id: string, yes: boolean) => { ok: boolean; label?: string; why?: string };
+  siteEnroll?: (id: string, yes: boolean, nonce: string | undefined, msg: string) => { ok: boolean; label?: string; why?: string; say?: string };
   // Review round 4: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
   siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
@@ -3741,8 +3741,9 @@ export class Link {
     // Component taps only ever come for the app's own messages, so one the link doesn't
     // know is an old card of ours: take its buttons off.
     if (!rec) return this.deadTap(it, msgId, "not a card the link knows");
-    if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
-    if (digest(it.message.content ?? "", it.message.components) !== rec.digest) {
+    // A set-up's card that is over goes to its own handler: the list of his devices says how it went.
+    if (rec.outcome && !rec.enroll) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
+    if (!rec.outcome && digest(it.message.content ?? "", it.message.components) !== rec.digest) {
       await this.answer(it, ACK);
       this.log("tap refused: card was changed after it was posted");
       return "refused: card was changed after it was posted";
@@ -3763,7 +3764,7 @@ export class Link {
     if (rec.retry && cid === `${RETRY_PREFIX}${rec.retry.attempt}`) return this.underKey(`retry:${rec.retry.attempt}`, () => this.retryTap(it, msgId));
     if (cid !== RESUME) {
       const why = this.deadReason(rec, now);
-      if (why) {
+      if (why && !rec.enroll) {
         rec.outcome = why === "answered" ? "answered" : "expired"; rec.why = why;
         this.d.save(s);
         return this.deadTap(it, msgId, why);
@@ -4876,14 +4877,14 @@ export class Link {
   // Review round 2: it says in plain words to tap Add it only if his site shows this same code (his site reads the
   // waiting device's id and code from the signed snapshot, site.json pending). `since`: a try begun then may have put it up,
   // so his DM is looked in first (findPost), and it is posted only where it surely isn't there: one set-up, one card.
-  async enrollCard(e: { id: string; label: string; code: string; nonce?: string; since?: number }): Promise<string> {
+  async enrollCard(e: { id: string; label: string; code: string; nonce?: string; expires: number; since?: number }): Promise<string> {
     const text = `Add ${e.label} so you can answer from your site? Tap Add it only if your site shows code ${e.code}.`;
     const msg = (e.since === undefined ? null : await this.findPost(e.since, (_m, _id, t) => t === text))
       ?? await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
         { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
     const s = this.d.load();
     this.remember(s, msg, { kind: "notice", item: "none", question: `enroll:${e.id}`, posted: this.d.now(),
-      expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id, nonce: e.nonce } });
+      expires: e.expires, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id, nonce: e.nonce } });
     this.d.save(s);
     this.log("a card asking to add a device for his site went to him");
     return String(msg.id);
@@ -4895,20 +4896,25 @@ export class Link {
     const id = rec?.enroll?.id ?? "";
     const yes = cid === `${ENROLL_PREFIX}add:${id}`;
     if (it?.site || !rec || (!yes && cid !== `${ENROLL_PREFIX}no:${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
-    let r: { ok: boolean; label?: string; why?: string };
-    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes) : { ok: false, why: "home can't keep devices right now" }; }
-    catch (e) { r = { ok: false, why: "home couldn't save it" }; this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`); }
-    const line = !r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : yes ? `Added: ${r.label ?? "that device"} can answer from your site.` : "Not added.";
+    let r: ReturnType<NonNullable<Deps["siteEnroll"]>>;
+    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes, rec.enroll?.nonce, msgId) : { ok: false, why: "home can't keep devices right now" }; }
+    catch (e) {                                      // nothing was decided, so the card stays up while the set-up waits
+      this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`);
+      await this.answer(it, ACK);
+      await this.ephemeral(it, DECISION_UNSAVED);
+      return "unsaved";
+    }
+    const line = r.say ?? (!r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : r.label ? `Added: ${r.label} can answer from your site.` : "Not added.");
     const content = withLine(String(it.message?.content ?? ""), line);
     const s2 = this.d.load();
     const m = s2.messages[msgId];
-    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = yes ? "Add it" : "No"; m.digest = digest(content, []); }
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = r.label ? "Add it" : r.ok ? "No" : m.label; m.digest = digest(content, []); }
     this.d.save(s2);
     const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
     const s3 = this.d.load();
     if (s3.messages[msgId]) { s3.messages[msgId].buttons = !ok; if (ok) s3.messages[msgId].off = this.d.now(); this.d.save(s3); }
-    if (r.ok && yes) this.d.relay(`Dane added ${r.label ?? "a device"} as one that can answer his cards from his site. Nothing to tell him.`);
-    return yes && r.ok ? "device added" : "device not added";
+    if (r.label) this.d.relay(`Dane added ${r.label} as one that can answer his cards from his site. Nothing to tell him.`);
+    return r.label ? "device added" : "device not added";
   }
 
   // Review round 4: the card asking whether to remove a device from his site, posted when Cain asks (the link's
