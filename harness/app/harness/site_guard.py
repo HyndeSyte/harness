@@ -16,12 +16,9 @@ Always true:
 - A pause never stops an Undo, and his tap in Discord always undoes. One asked for on a device he has removed since stops
   before its next write (undo_gone), and he hears what was put back and gets its Undo button again.
 - A button whose tap can't be found is never taken for his tap in Discord.
-- While a device's message in Discord still has to be read (ledger.unread), nothing that came from that device is written,
-  and nothing of it refused. It waits where it is (waits, holds), and everything that isn't from such a device goes on.
-- After a start that is so for each listed device until it was read once: the records may be older than his Remove, and only
-  the message says so then (believe). One read since the start isn't read for it again.
-- He is asked anew for a device only after the message that asked before was read, marked over, or is gone. One that can't
-  be read, whatever Discord answers, changes nothing about the device.
+- After a start, until a listed device's message in Discord was read once (believe, ledger.unread), nothing that came from
+  that device is written or refused: it waits where it is (waits, holds), and everything else goes on.
+- He is asked anew for a device only after the message that asked before was read, marked over, or is gone.
 
 In the ledger's meta, so a restart forgets nothing:
 - site_change_by:<proposal> = {"device", "press", "label", "counts"}: the site tap that took a card, kept in the write
@@ -401,8 +398,8 @@ class Guard:
 
     def believe(self) -> None:
         """Each turn, until each device listed at the start was read once in Discord: the records may be older than his Remove
-        (a backup put back), and only its message says so then. One that can't be read stays as it is, whatever Discord
-        answers: he is never asked anew over a message that may still count. After LONG he hears once what waits."""
+        (a backup put back), and only its message says so then. One that can't be read stays as it is.
+        After LONG he hears once what waits."""
         led, now = self.ledger, self.ledger.now()
         if led.unread is None:
             led.unread = {key.split(":", 1)[1]: None for (key,) in led.db.execute(

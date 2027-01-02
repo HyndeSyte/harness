@@ -74,8 +74,7 @@ def ask_text(s: Signed) -> str:
             "characters. A different ID, or not you: leave this alone.")
 
 
-# Put over a message that asked, once it may never count again. It stands in Discord, where no backup of this App's or Home
-# Assistant's records reaches: records put back from before don't know, and the message tells them (Devices._thumbed).
+# Put over a message that asked, once it may never count again. No backup reaches it there (Devices._thumbed).
 REPLACED = "This message doesn't count any more. I ask about this device in a newer one."
 
 
@@ -105,9 +104,8 @@ class Devices:
 
     "off" is the end: every other change of a row goes through _move, which looks again and never leaves it. "closing" in
     such a row is what is left to do for it. One whose Remove has come in counts as off already (ledger.removing).
-    That also holds when older records are put back: of all messages that ever asked about a device, at most one can count,
-    the one its newest row names (mark). His Remove ends that one too, and older records that find it so turn the device off.
-    Records from before the device's first message don't know it: it is a new one there, and needs his thumbs up.
+    That also holds when older records are put back: at most one message about a device can count, the one its newest row
+    names (mark). His Remove ends that one too, and older records that find it so turn the device off.
 
     `changes`: it is to change his calendar, not only to answer an invitation. A thumbs up on a message that didn't say
     so (ASKS and GIVES) isn't one for that: he is asked once more, in the words of now."""
